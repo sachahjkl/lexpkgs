@@ -1,0 +1,3 @@
+name: stb_image
+defines: STBI_NO_STDIO=1 STBI_NO_LINEAR=1 STBI_NO_HDR=1
+library: no

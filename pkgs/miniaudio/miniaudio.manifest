@@ -1,0 +1,30 @@
+module: miniaudio
+about: Zero-POSIX pure DSP mixer and linear resampler (MA_NO_DEVICE_IO, MA_NO_THREADING, MA_NO_STDIO) operating on lent PCM buffers for modus audio rings.
+library: no
+
+enum Audio_Mix_Status u8
+  member ok = 0
+  member empty_input = 1
+  member channels_out_of_range = 2
+  member rate_out_of_range = 3
+  member frames_out_of_range = 4
+
+export audio_mix_pcm16_saturating
+  about: Mix source signed 16-bit PCM frames into destination with Q15 gain and saturation, returning mixed frame count.
+  param destination_pcm: integer
+  param source_pcm: integer
+  param frame_count: integer
+  param channel_count: integer
+  param gain_q15: integer
+  result: integer
+
+export audio_resample_linear_pcm16
+  about: Resample interleaved signed 16-bit PCM frames between two sample rates into a caller-lent buffer.
+  param source_pcm: integer
+  param source_frames: integer
+  param source_rate_hz: integer
+  param destination_pcm: integer
+  param destination_frames: integer
+  param destination_rate_hz: integer
+  param channel_count: integer
+  result: integer

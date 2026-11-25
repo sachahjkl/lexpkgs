@@ -1,0 +1,35 @@
+module: stb_truetype
+about: Zero-POSIX memory-buffer TrueType font metrics and alpha glyph rasterizer (STBTT_STATIC).
+library: no
+
+enum Font_Status u8
+  member ok = 0
+  member empty_input = 1
+  member invalid_sfnt_header = 2
+  member output_too_small = 3
+  member pixel_height_out_of_range = 4
+
+record Font_Metrics size=24
+  field table_count offset=0 type=u32
+  field units_per_em offset=4 type=u32
+  field ascent offset=8 type=i32
+  field descent offset=12 type=i32
+  field line_gap offset=16 type=i32
+  field status offset=20 type=u32
+
+export font_inspect_metrics
+  about: Parse SFNT header and vertical font metrics from caller-lent font bytes in memory.
+  param font_bytes: integer
+  param font_length: integer
+  param metrics_out: integer
+  result: integer
+
+export font_rasterize_codepoint
+  about: Rasterize one Unicode codepoint into a caller-lent 8-bit alpha bitmap buffer.
+  param font_bytes: integer
+  param font_length: integer
+  param codepoint: integer
+  param pixel_height: integer
+  param bitmap_out: integer
+  param bitmap_capacity: integer
+  result: integer

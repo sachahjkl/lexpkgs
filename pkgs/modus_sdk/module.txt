@@ -1,0 +1,2 @@
+name: modus_sdk
+library: yes

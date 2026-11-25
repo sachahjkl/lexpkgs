@@ -1,0 +1,45 @@
+module: zstd
+about: Zero-POSIX Zstandard 1.5.7 frame compressor and decompressor with checksums over a caller-lent arena.
+library: no
+
+export zstd_heap_bind
+  about: Bind the codec allocator to a caller-lent arena; return 0 on success or -1 on refusal.
+  param arena: integer
+  param size: integer
+  result: integer
+
+export zstd_heap_live_bytes
+  about: Return currently allocated bytes in the bound arena, or -1 when unbound.
+  result: integer
+
+export zstd_compress_bound
+  about: Return the worst-case compressed frame size in bytes for count input bytes.
+  param count: integer
+  result: integer
+
+export zstd_compress
+  about: Compress bytes into one checksummed Zstandard frame; return frame length or negated ZSTD_ErrorCode.
+  param source: integer
+  param count: integer
+  param destination: integer
+  param capacity: integer
+  param level: integer
+  result: integer
+
+export zstd_decompress
+  about: Decompress one or more Zstandard frames into destination; return byte count or negated ZSTD_ErrorCode.
+  param source: integer
+  param count: integer
+  param destination: integer
+  param capacity: integer
+  result: integer
+
+export zstd_frame_content_size
+  about: Inspect the declared content size of a Zstandard frame header, or return a negated ZSTD_ErrorCode.
+  param source: integer
+  param count: integer
+  result: integer
+
+export zstd_version_number
+  about: Return the packed Zstandard library version number.
+  result: integer

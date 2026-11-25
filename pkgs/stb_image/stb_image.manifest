@@ -1,0 +1,35 @@
+module: stb_image
+about: Zero-POSIX memory-buffer RGBA image decoder (STBI_NO_STDIO) operating strictly over caller-lent buffers.
+library: no
+
+enum Image_Decode_Status u8
+  member ok = 0
+  member empty_input = 1
+  member unsupported_format = 2
+  member output_too_small = 3
+  member arena_exhausted = 4
+  member dimensions_out_of_range = 5
+
+record Image_Header size=16
+  field width offset=0 type=u32
+  field height offset=4 type=u32
+  field channels offset=8 type=u32
+  field status offset=12 type=u32
+
+export image_probe_header
+  about: Read width, height, and channel count from encoded image bytes in memory without decoding pixels.
+  param encoded: integer
+  param encoded_bytes: integer
+  param header_out: integer
+  result: integer
+
+export image_decode_rgba
+  about: Decode encoded image bytes into caller-lent RGBA8 output bytes using a caller-lent scratch arena.
+  param encoded: integer
+  param encoded_bytes: integer
+  param output_rgba: integer
+  param output_capacity: integer
+  param scratch_arena: integer
+  param scratch_bytes: integer
+  param header_out: integer
+  result: integer

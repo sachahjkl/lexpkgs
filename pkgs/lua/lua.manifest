@@ -1,0 +1,19 @@
+module: lua
+about: Zero-POSIX Lua 5.4.7 sandboxed VM executing scripts in a fresh state over a caller-lent arena (no io/os libraries).
+library: no
+
+enum Lua_Run_Status u8
+  member ok = 0
+  member syntax_error = 1
+  member runtime_error = 2
+  member memory_exhausted = 3
+  member invalid_request = 4
+
+export script_run
+  about: Run one Lua script from a Modus_Lua_Script_Request with base, coroutine, table, string, math, and utf8 libraries only.
+  param request: integer
+  result: integer
+
+export script_request_size
+  about: Return the exact byte size of Modus_Lua_Script_Request.
+  result: integer

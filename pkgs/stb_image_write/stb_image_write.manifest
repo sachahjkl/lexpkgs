@@ -1,0 +1,25 @@
+module: stb_image_write
+about: Zero-POSIX memory-callback PNG, TGA, and BMP image encoder (STBIW_NO_STDIO).
+library: no
+
+enum Image_Encode_Format u8
+  member png = 1
+  member tga = 2
+  member bmp = 3
+
+enum Image_Encode_Status u8
+  member ok = 0
+  member empty_input = 1
+  member unsupported_format = 2
+  member output_too_small = 3
+  member dimensions_out_of_range = 4
+
+export image_encode_to_buffer
+  about: Encode RGBA8 pixels into a caller-lent output byte buffer using the requested Image_Encode_Format.
+  param format_word: integer
+  param pixels_rgba: integer
+  param width: integer
+  param height: integer
+  param output_bytes: integer
+  param output_capacity: integer
+  result: integer
