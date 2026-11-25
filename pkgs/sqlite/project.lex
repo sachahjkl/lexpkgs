@@ -1,8 +1,8 @@
 // sqlite: zero-POSIX SQLite 3.54.1 store-backed VFS module (SQLITE_OS_OTHER=1).
 let
   default_build = {
-    source  = here(),
-    target  = "sqlite",
+    source = here(),
+    target = "sqlite",
     defines = [
       "SQLITE_OS_OTHER=1",
       "SQLITE_THREADSAFE=0",
@@ -17,17 +17,17 @@ let
   },
   release_build = default_build with { heap = 32 MiB },
 in
-  project {
+project {
+  source = here(),
+  inputs = {
+    modus = catalog,
+  },
+  outputs = {
+    default = recipe(catalog.modules.host, release_build),
     source = here(),
-    inputs = {
-      modus = catalog,
-    },
-    outputs = {
-      default = recipe(catalog.modules.host, release_build),
-      source  = here(),
-    },
-    console = {
-      modules = [catalog.modules.host],
-      stores  = [store("sqlite", .read)],
-    },
-  }
+  },
+  console = {
+    modules = [catalog.modules.host],
+    stores = [store("sqlite", .read)],
+  },
+}

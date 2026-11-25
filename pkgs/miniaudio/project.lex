@@ -1,8 +1,8 @@
 // miniaudio: zero-POSIX pure DSP mixer and resampler for modus audio rings.
 let
   default_build = {
-    source  = here(),
-    target  = "miniaudio",
+    source = here(),
+    target = "miniaudio",
     defines = [
       "MA_NO_DEVICE_IO",
       "MA_NO_THREADING",
@@ -16,17 +16,17 @@ let
   },
   release_build = default_build with { heap = 16 MiB },
 in
-  project {
+project {
+  source = here(),
+  inputs = {
+    modus = catalog,
+  },
+  outputs = {
+    default = recipe(catalog.modules.host, release_build),
     source = here(),
-    inputs = {
-      modus = catalog,
-    },
-    outputs = {
-      default = recipe(catalog.modules.host, release_build),
-      source  = here(),
-    },
-    console = {
-      modules = [catalog.modules.host],
-      stores  = [store("miniaudio", .read)],
-    },
-  }
+  },
+  console = {
+    modules = [catalog.modules.host],
+    stores = [store("miniaudio", .read)],
+  },
+}
