@@ -46,22 +46,24 @@
     checks.${system} = {
       pre-commit = preCommitCheck;
 
-      lexpkgs-test = pkgs.runCommand "lexpkgs-test" {
-        nativeBuildInputs = [pkgs.odin];
-      } ''
-        export HOME="$TMPDIR"
-        cd ${./.}
-        odin test tools/lexpkgs -vet -out:"$TMPDIR/lexpkgs_test"
-        touch "$out"
-      '';
+      lexpkgs-test =
+        pkgs.runCommand "lexpkgs-test" {
+          nativeBuildInputs = [pkgs.odin];
+        } ''
+          export HOME="$TMPDIR"
+          cd ${./.}
+          odin test tools/lexpkgs -vet -out:"$TMPDIR/lexpkgs_test"
+          touch "$out"
+        '';
 
-      lexpkgs-check = pkgs.runCommand "lexpkgs-check" {
-        nativeBuildInputs = [lexpkgsTool];
-      } ''
-        cd ${./.}
-        lexpkgs check
-        touch "$out"
-      '';
+      lexpkgs-check =
+        pkgs.runCommand "lexpkgs-check" {
+          nativeBuildInputs = [lexpkgsTool];
+        } ''
+          cd ${./.}
+          lexpkgs check
+          touch "$out"
+        '';
     };
 
     devShells.${system}.default = pkgs.mkShell {
