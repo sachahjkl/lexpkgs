@@ -4,6 +4,7 @@
 # file of the source.
 recipe: stb_image
 version: 2.30
+license: MIT OR Unlicense
 source: https://github.com/nothings/stb/archive/f58f558c120e9b32c217290b80bad1a0729fbb2c.tar.gz
 source_hash: sha256-vhpdrZrDj0Lvir8AvX23dhAWYbd2A/gy/MC66EPYKEY=
 unpack: tar.gz

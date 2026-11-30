@@ -19,13 +19,13 @@ A C package of `lexpkgs` turns one C library of others into one modus module: th
 
 | File | What it holds |
 |---|---|
-| `pkgs/<name>/<name>.recipe` | The pin and the build: the archive, its SHA-256, its root, the C files of the source, the glue, the patches, the forced headers, the definitions, the flags. The only place of the version and the hash |
+| `pkgs/<name>/<name>.recipe` | The pin and the build: the archive, its SHA-256, its license, its root, the C files of the source, the glue, the patches, the forced headers, the definitions, the flags. The only place of the version and the hash |
 | `pkgs/<name>/<name>.manifest` | The description of the exports, in the manifest format of modus (`tools/modustool/build/manifest.odin` of modus) |
 | `pkgs/<name>/<name>_entry.c` | The exports |
 | `pkgs/<name>/<name>_conf.h` | The configuration that each C file of the source reads first (`force_include`), when the library needs one |
 | `pkgs/<name>/<name>_*.c`, `<name>_*.h` | Other glue of the package: the VFS of SQLite, the output of Lua, the C types of the manifest |
 | `pkgs/<name>/patches/NNNN-<subject>.patch` | The changes of the source, in the order of their names |
-| `pkgs/<name>/project.lex`, `pins.lex` | The Lex declarations of the catalog. They carry the license and the build values, never the version, the hash or the definitions of the compile |
+| `pkgs/<name>/project.lex`, `pins.lex` | The Lex project of the package and the pins of its declaration inputs (`{}`: it has none), in the forms that modus reads. They never carry the version, the hash, the license or the definitions of the compile. `lexpkgs check` evaluates each one with the evaluator of the pinned modus and loads it as the projects service of modus does |
 | `tests/<name>_test.odin` | The test of the module with real data |
 
 - **Names.** A C type of a package is `<Package>_<Name>` (`Zstd_Frame_Info`), a C constant is `<PACKAGE>_<NAME>` (`ZSTD_LEVEL_LIMIT`), and an export is `<package>_<verb>` (`zstd_compress`). A record and an enum of the manifest have the same `<Name>` as their C type without the package prefix. A name of the contract of modus keeps its prefix `Modus_` or `MODUS_`.

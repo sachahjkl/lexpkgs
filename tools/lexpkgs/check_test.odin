@@ -129,7 +129,7 @@ recipe_check_refuses_each_bad_form :: proc(t: ^testing.T) {
 	testing.expect(t, os.write_entire_file(join_path(folder, "demo.manifest"), transmute([]u8)string("module: demo\n")) == nil)
 	testing.expect(t, os.write_entire_file(join_path(folder, "demo_entry.c"), transmute([]u8)string("")) == nil)
 
-	good := "recipe: demo\nversion: 1\nsource: https://example.org/demo.tar.gz\nsource_hash: sha256-6zPlH0mhXgI5UM14Jcp0pKK0Pbg1SCWsJPwbfuCeb6M=\nunpack: tar.gz\nroot: demo\nruntime: thin_libc\nadapter: demo_entry.c\nmanifest: demo.manifest\n"
+	good := "recipe: demo\nversion: 1\nlicense: MIT\nsource: https://example.org/demo.tar.gz\nsource_hash: sha256-6zPlH0mhXgI5UM14Jcp0pKK0Pbg1SCWsJPwbfuCeb6M=\nunpack: tar.gz\nroot: demo\nruntime: thin_libc\nadapter: demo_entry.c\nmanifest: demo.manifest\n"
 	pin, problem := recipe_check(good, "demo", folder)
 	testing.expect_value(t, problem, "")
 	testing.expect_value(t, pin.source, "https://example.org/demo.tar.gz")

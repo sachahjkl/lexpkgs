@@ -4,6 +4,7 @@
 # lua_conf.h at the end of luaconf.h.
 recipe: lua
 version: 5.4.7
+license: MIT
 source: https://www.lua.org/ftp/lua-5.4.7.tar.gz
 source_hash: sha256-n79eKO+GxphY9tPTTszDLpEcGii0Eg/z6EqqcM+/HjA=
 unpack: tar.gz

@@ -98,16 +98,66 @@ run_list :: proc(root: string) -> int {
 
 run_check :: proc(root: string) -> int {
 	problems := check_repository(root, context.temp_allocator)
-	if len(problems) > 0 {
-		for issue in problems {
-			fmt.eprintfln("lexpkgs: check failed: %s", issue)
-		}
-		fmt.eprintfln("lexpkgs: %d check problem(s) found", len(problems))
+	for issue in problems {
+		fmt.eprintfln("lexpkgs: check failed: %s", issue)
+	}
+	lex_ok := run_lex_check(root)
+	if len(problems) > 0 || !lex_ok {
+		fmt.eprintfln("lexpkgs: %d check problem(s) found%s", len(problems), lex_ok ? "" : ", and the Lex check failed")
 		return EXIT_FAILURE
 	}
 	packages, _ := discover_packages(root, context.temp_allocator)
-	fmt.printfln("lexpkgs: ok (%d packages verified, zero POSIX includes, project files valid)", len(packages))
+	fmt.printfln("lexpkgs: ok (%d packages verified, zero POSIX includes, Lex declarations evaluated by modus)", len(packages))
 	return EXIT_OK
+}
+
+// LEX_CHECK_TESTS are the tests of tests/ that evaluate the Lex declarations
+// with the evaluator of the pinned modus and load them as its projects
+// service does.
+LEX_CHECK_TESTS := [?]string{"lex_declarations_evaluate", "lex_declarations_refuse_wrong_files"}
+
+// lex_files gives the Lex declarations of the repository: the root files,
+// then the files of each package.
+lex_files :: proc(root: string, allocator := context.temp_allocator) -> (all: []string, projects: []string) {
+	all_files := make([dynamic]string, allocator)
+	project_files := make([dynamic]string, allocator)
+	append(&all_files, join_path(root, "project.lex", allocator = allocator), join_path(root, "pins.lex", allocator = allocator))
+	append(&project_files, join_path(root, "project.lex", allocator = allocator))
+	packages, _ := discover_packages(root, allocator)
+	for name in packages {
+		append(&all_files, join_path(root, "pkgs", name, "project.lex", allocator = allocator), join_path(root, "pkgs", name, "pins.lex", allocator = allocator))
+		append(&project_files, join_path(root, "pkgs", name, "project.lex", allocator = allocator))
+	}
+	return all_files[:], project_files[:]
+}
+
+// run_lex_check runs the tools of the pinned modus on the Lex declarations:
+// the formatter, the linter on each project.lex, and the evaluation tests.
+// The linter does not read pins.lex: it warns on the empty record, which is
+// the pins of a project with no input in modus; the evaluation tests read
+// each pins.lex with the pins reader of modus.
+run_lex_check :: proc(root: string) -> bool {
+	modus := strings.trim_right(os.get_env("MODUS_SOURCE", context.temp_allocator), "/")
+	if modus == "" {
+		fmt.eprintln("lexpkgs: check: the Lex check needs the pinned modus: the environment names no MODUS_SOURCE; run `nix develop` first")
+		return false
+	}
+	all, projects := lex_files(root)
+	format_command := make([dynamic]string, context.temp_allocator)
+	append(&format_command, "modustool", "lex", "fmt", "--check")
+	append(&format_command, ..all)
+	lint_command := make([dynamic]string, context.temp_allocator)
+	append(&lint_command, "modustool", "lex", "lint")
+	append(&lint_command, ..projects)
+	ok := run_command(format_command[:])
+	ok = run_command(lint_command[:]) && ok
+	output, absolute_root, prepared := test_output_and_root(root)
+	if !prepared {
+		return false
+	}
+	defer os.remove(output)
+	ok = run_command(test_command(absolute_root, modus, output, LEX_CHECK_TESTS[:])) && ok
+	return ok
 }
 
 run_publish :: proc(root: string, options: Command_Options) -> int {
@@ -181,34 +231,47 @@ test_command :: proc(root: string, modus: string, output: string, names: []strin
 	return command[:]
 }
 
+// run_command runs one program with the standard streams of the tool, and
+// says whether it succeeded.
+run_command :: proc(command: []string) -> bool {
+	process, start_error := os.process_start({command = command, stdout = os.stdout, stderr = os.stderr})
+	if start_error != nil {
+		fmt.eprintfln("lexpkgs: cannot start %s: %v", command[0], start_error)
+		return false
+	}
+	state, wait_error := os.process_wait(process)
+	return wait_error == nil && state.success
+}
+
+// test_output_and_root gives the path of the test binary and the absolute
+// folder of the repository.
+test_output_and_root :: proc(root: string) -> (output: string, absolute_root: string, ok: bool) {
+	temp_base, _ := os.temp_dir(context.temp_allocator)
+	if temp_base == "" {
+		temp_base = "/tmp"
+	}
+	output = fmt.tprintf("%s/lexpkgs_packages_test_%d", strings.trim_right(temp_base, "/"), os.get_pid())
+	root_error: os.Error
+	absolute_root, root_error = os.get_absolute_path(root, context.temp_allocator)
+	if root_error != nil {
+		fmt.eprintfln("lexpkgs: cannot find the folder %s: %v", root, root_error)
+		return "", "", false
+	}
+	return output, absolute_root, true
+}
+
 run_test :: proc(root: string, options: Command_Options) -> int {
 	modus := strings.trim_right(os.get_env("MODUS_SOURCE", context.temp_allocator), "/")
 	if modus == "" {
 		fmt.eprintln("lexpkgs: test: the environment names no MODUS_SOURCE; run `nix develop` first")
 		return EXIT_USAGE
 	}
-	temp_base, _ := os.temp_dir(context.temp_allocator)
-	if temp_base == "" {
-		temp_base = "/tmp"
+	output, absolute_root, prepared := test_output_and_root(root)
+	if !prepared {
+		return EXIT_FAILURE
 	}
-	output := fmt.tprintf("%s/lexpkgs_packages_test_%d", strings.trim_right(temp_base, "/"), os.get_pid())
 	defer os.remove(output)
-	absolute_root, root_error := os.get_absolute_path(root, context.temp_allocator)
-	if root_error != nil {
-		fmt.eprintfln("lexpkgs: test: cannot find the folder %s: %v", root, root_error)
-		return EXIT_FAILURE
-	}
-	command := test_command(absolute_root, modus, output, options.test_names)
-	process, start_error := os.process_start({command = command, stdout = os.stdout, stderr = os.stderr})
-	if start_error != nil {
-		fmt.eprintfln("lexpkgs: test: cannot start odin: %v", start_error)
-		return EXIT_FAILURE
-	}
-	state, wait_error := os.process_wait(process)
-	if wait_error != nil || !state.success {
-		return EXIT_FAILURE
-	}
-	return EXIT_OK
+	return run_command(test_command(absolute_root, modus, output, options.test_names)) ? EXIT_OK : EXIT_FAILURE
 }
 
 main :: proc() {

@@ -94,6 +94,7 @@ PACKAGE_SOURCE_VARIABLES := [Package]string {
 Recipe_Key :: enum {
 	Recipe,
 	Version,
+	License,
 	Source,
 	Source_Hash,
 	Unpack,
@@ -113,6 +114,7 @@ Recipe_Key :: enum {
 RECIPE_KEY_WORDS := [Recipe_Key]string {
 	.Recipe        = "recipe",
 	.Version       = "version",
+	.License       = "license",
 	.Source        = "source",
 	.Source_Hash   = "source_hash",
 	.Unpack        = "unpack",
@@ -226,7 +228,7 @@ module_plan :: proc(name: string, source_root: string, allocator := context.temp
 				return {}, fmt.aprintf("%s: the runtime %q is not thin_libc", recipe_path, value)
 			}
 			runtime_thin_libc = true
-		case .Recipe, .Version, .Source, .Source_Hash, .Unpack, .Root, .Patch, .Test:
+		case .Recipe, .Version, .License, .Source, .Source_Hash, .Unpack, .Root, .Patch, .Test:
 		}
 	}
 	if !runtime_thin_libc {

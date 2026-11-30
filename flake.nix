@@ -119,14 +119,19 @@
           touch "$out"
         '';
 
-      lexpkgs-check =
-        pkgs.runCommand "lexpkgs-check" {
-          nativeBuildInputs = [lexpkgsTool];
-        } ''
-          cd ${./.}
-          lexpkgs check
-          touch "$out"
-        '';
+      # The catalog checks, and the evaluation of each Lex declaration by the
+      # tools of the pinned modus.
+      lexpkgs-check = pkgs.runCommand "lexpkgs-check" ({
+          nativeBuildInputs = modusShell.nativeBuildInputs ++ [lexpkgsTool];
+        }
+        // testEnvironment) ''
+        export HOME="$TMPDIR"
+        cp -r ${./.} source
+        chmod -R u+w source
+        cd source
+        lexpkgs check
+        touch "$out"
+      '';
 
       # Each C package builds into a module of modus, and its exports run
       # with real data.

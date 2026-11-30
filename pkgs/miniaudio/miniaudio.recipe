@@ -5,6 +5,7 @@
 # is not Win32.
 recipe: miniaudio
 version: 0.11.21
+license: MIT-0 OR Unlicense
 source: https://github.com/mackron/miniaudio/archive/4a5b74bef029b3592c54b6048650ee5f972c1a48.tar.gz
 source_hash: sha256-qstj9XFgghDmnFVi64qePRy5Nr3uei64/7xA9jiI2Og=
 unpack: tar.gz

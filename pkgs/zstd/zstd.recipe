@@ -4,6 +4,7 @@
 # Nixpkgs pins for this archive.
 recipe: zstd
 version: 1.5.7
+license: BSD-3-Clause
 source: https://dev-www.libreoffice.org/src/zstd-1.5.7.tar.gz
 source_hash: sha256-6zPlH0mhXgI5UM14Jcp0pKK0Pbg1SCWsJPwbfuCeb6M=
 unpack: tar.gz

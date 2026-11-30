@@ -9,15 +9,12 @@ let
 in
 project {
   source = here(),
-  inputs = {
-    modus = catalog,
-  },
   outputs = {
     default = recipe(catalog.modules.host, release_build),
     source = here(),
   },
   console = {
     modules = [catalog.modules.host],
-    stores = [store("miniaudio", .read)],
+    stores = [store("miniaudio", .Read)],
   },
 }

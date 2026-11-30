@@ -25,7 +25,7 @@ Each C package compiles its upstream library from a pinned archive with the thin
 ### Technical rules
 
 - **Zero POSIX compatibility.** Packages never include POSIX headers (`unistd.h`, `fcntl.h`, `pthread.h`, `sys/*`, `stdio.h` file I/O) and never call host ambient I/O. Every external byte crosses an explicit memory buffer or capability handle.
-- **One pin.** The recipe of each C package pins its upstream archive and hash; `project.lex` and `pins.lex` declare the license and the build values in Lex.
+- **One pin.** The recipe of each C package pins its upstream archive, its hash and its license; `project.lex` and `pins.lex` declare each project in the Lex forms that modus evaluates.
 - **Signed publication.** Built module trees and realisations publish to `cache.modus.systems:5010` with Ed25519 signatures and BLAKE3 verification.
 
 ## Use

@@ -17,8 +17,8 @@ Every package in `pkgs/` exposes an explicit buffer-in, buffer-out or store-VFS 
 
 ### Content-addressed Lex recipes and pins
 
-- The recipe of each C package (`pkgs/<name>/<name>.recipe`) pins the upstream archive, its version and its SHA-256 hash. `pins.lex` at the repository root and in each package holds the license identifier and the cache target (`cache.modus.systems:5010`), never a hash.
-- `project.lex` uses `let ... in project { ... }` with `here()`, checked size units (`MiB`, `KiB`), strict `with` overrides, and `recipe(...)` declarations so changing any source or compiler byte changes the recipe hash.
+- The recipe of each C package (`pkgs/<name>/<name>.recipe`) pins the upstream archive, its version, its SHA-256 hash and its license. `pins.lex` at the repository root and in each package holds the pins of the declaration inputs in the format of modus: `{}`, because no project of lexpkgs has a declaration input.
+- `project.lex` uses `let ... in project { ... }` with `here()`, checked size units (`MiB`, `KiB`), `with` that replaces existing fields only, and `recipe(...)` declarations so changing any source or compiler byte changes the recipe hash. `lexpkgs check` formats and lints each file with `modustool lex`, evaluates it with the declaration evaluator of the pinned modus, and loads it with its pins as the projects service of modus does.
 - An Odin package ships `module.txt` (its module name, imports and `library` flag) for `modustool module-build`. A C package ships its recipe and its manifest instead: the recipe says how to build it, and the manifest describes its exports.
 
 ### Program trees and QUIC publication

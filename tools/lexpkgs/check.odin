@@ -61,6 +61,7 @@ REQUIRED_PACKAGE_FILES := [2]string {
 Recipe_Key :: enum u8 {
 	Recipe,
 	Version,
+	License,
 	Source,
 	Source_Hash,
 	Unpack,
@@ -81,6 +82,7 @@ Recipe_Key :: enum u8 {
 RECIPE_KEY_WORDS := [Recipe_Key]string {
 	.Recipe        = "recipe",
 	.Version       = "version",
+	.License       = "license",
 	.Source        = "source",
 	.Source_Hash   = "source_hash",
 	.Unpack        = "unpack",
@@ -99,7 +101,7 @@ RECIPE_KEY_WORDS := [Recipe_Key]string {
 
 // The keys that a recipe holds exactly once.
 @(rodata)
-RECIPE_SINGLE_KEYS := [?]Recipe_Key{.Recipe, .Version, .Source, .Source_Hash, .Unpack, .Root, .Runtime, .Manifest}
+RECIPE_SINGLE_KEYS := [?]Recipe_Key{.Recipe, .Version, .License, .Source, .Source_Hash, .Unpack, .Root, .Runtime, .Manifest}
 
 // Format property: an SRI SHA-256 hash is "sha256-" and 44 characters of base64.
 SOURCE_HASH_LENGTH :: 51
@@ -314,7 +316,7 @@ recipe_check :: proc(content: string, name: string, package_dir: string) -> (pin
 			if !os.exists(join_path(package_dir, value)) {
 				return {}, fmt.tprintf("line %d names `%s`, which the package does not have", line_number, value)
 			}
-		case .Version, .Root, .Compile, .Define, .Flag, .Test:
+		case .Version, .License, .Root, .Compile, .Define, .Flag, .Test:
 		}
 	}
 	for key in RECIPE_SINGLE_KEYS {
@@ -568,10 +570,7 @@ check_repository :: proc(root: string, allocator := context.temp_allocator) -> [
 		}
 	}
 
-	// Verify top-level project.lex and pins.lex reference every discovered package.
-	root_project_bytes, proj_err := os.read_entire_file(join_path(root, "project.lex"), context.temp_allocator)
 	root_pins_bytes, pins_err := os.read_entire_file(join_path(root, "pins.lex"), context.temp_allocator)
-	root_project := proj_err == nil ? string(root_project_bytes) : ""
 	root_pins := pins_err == nil ? string(root_pins_bytes) : ""
 
 	if issue := lex_pins_check(root_pins); issue != "" {
@@ -590,12 +589,6 @@ check_repository :: proc(root: string, allocator := context.temp_allocator) -> [
 		append(&problems, strings.clone("pkgs/ contains no package directories", allocator))
 	} else {
 		for pkg_name in packages {
-			if root_project != "" && !strings.contains(root_project, pkg_name) {
-				append(&problems, fmt.aprintf("project.lex does not export package `%s`", pkg_name, allocator = allocator))
-			}
-			if root_pins != "" && !strings.contains(root_pins, pkg_name) {
-				append(&problems, fmt.aprintf("pins.lex does not pin package `%s`", pkg_name, allocator = allocator))
-			}
 			pkg_dir := join_path(root, "pkgs", pkg_name)
 			for req in REQUIRED_PACKAGE_FILES {
 				req_path := join_path(pkg_dir, req)
