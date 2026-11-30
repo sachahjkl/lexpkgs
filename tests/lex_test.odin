@@ -120,6 +120,7 @@ lex_declarations_refuse_wrong_files :: proc(t: ^testing.T) {
 		{"a pins file that is not pins", good, "{ license = \"MIT\" }"},
 		{"a name that the catalog does not have", "project { source = here(), outputs = { default = recipe(catalog.modules.nothing, { source = here() }) } }", "{}"},
 		{"no project", "{ source = here() }", "{}"},
+		{"the field console, which modus renamed development", "project { source = here(), outputs = { default = recipe(catalog.modules.host, { source = here() }) }, console = { modules = [catalog.modules.host], stores = [store(\"demo\", .Read)] } }", "{}"},
 	}
 	for item in cases {
 		problem := lex_project_problem(item.project, transmute([]u8)item.pins, "demo", catalog, {"default"})
