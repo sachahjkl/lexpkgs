@@ -3,7 +3,6 @@ let
   default_build = {
     source = here(),
     target = "stb_image_write",
-    defines = ["STBIW_NO_STDIO"],
     heap = 8 MiB,
   },
   release_build = default_build with { heap = 16 MiB },

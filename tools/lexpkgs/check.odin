@@ -48,12 +48,66 @@ FORBIDDEN_POSIX_HEADERS := [?]string {
 	"epoll.h",
 }
 
-// Required files inside every package directory under pkgs/.
+// Required files inside every package directory under pkgs/. A C package
+// also has <name>.recipe, <name>.manifest and <name>_entry.c; an Odin package
+// has module.txt (src/md/c_packages.md).
 @(rodata)
-REQUIRED_PACKAGE_FILES := [3]string {
+REQUIRED_PACKAGE_FILES := [2]string {
 	"project.lex",
 	"pins.lex",
-	"module.txt",
+}
+
+// The keys of a recipe (src/md/c_packages.md, "The form of a C package").
+Recipe_Key :: enum u8 {
+	Recipe,
+	Version,
+	Source,
+	Source_Hash,
+	Unpack,
+	Root,
+	Runtime,
+	Patch,
+	Force_Include,
+	Compile,
+	Adapter,
+	Manifest,
+	Include,
+	Define,
+	Flag,
+	Test,
+}
+
+@(rodata)
+RECIPE_KEY_WORDS := [Recipe_Key]string {
+	.Recipe        = "recipe",
+	.Version       = "version",
+	.Source        = "source",
+	.Source_Hash   = "source_hash",
+	.Unpack        = "unpack",
+	.Root          = "root",
+	.Runtime       = "runtime",
+	.Patch         = "patch",
+	.Force_Include = "force_include",
+	.Compile       = "compile",
+	.Adapter       = "adapter",
+	.Manifest      = "manifest",
+	.Include       = "include",
+	.Define        = "define",
+	.Flag          = "flag",
+	.Test          = "test",
+}
+
+// The keys that a recipe holds exactly once.
+@(rodata)
+RECIPE_SINGLE_KEYS := [?]Recipe_Key{.Recipe, .Version, .Source, .Source_Hash, .Unpack, .Root, .Runtime, .Manifest}
+
+// Format property: an SRI SHA-256 hash is "sha256-" and 44 characters of base64.
+SOURCE_HASH_LENGTH :: 51
+
+// What one recipe pins: the archive and its hash.
+Recipe_Pin :: struct {
+	source:      string,
+	source_hash: string,
 }
 
 // Required headings in ROADMAP.md in exact order.
@@ -187,6 +241,111 @@ module_txt_check :: proc(content: string, expected_name: string) -> string {
 	}
 	if !found_library {
 		return "module.txt is missing `library: yes|no`"
+	}
+	return ""
+}
+
+// recipe_check validates the recipe of the package name: each key known, each
+// single key once, the name of the recipe, the hash form, the unpack form,
+// the runtime, and each file of the package that the recipe names. Paths of
+// patch, adapter, manifest, include and force_include are relative to the
+// folder of the package. It gives the pin of the recipe for the check that
+// one archive has one hash.
+recipe_check :: proc(content: string, name: string, package_dir: string) -> (pin: Recipe_Pin, problem: string) {
+	seen: [Recipe_Key]int
+	remaining := content
+	line_number := 0
+	for raw_line in strings.split_lines_iterator(&remaining) {
+		line_number += 1
+		trimmed := strings.trim_space(raw_line)
+		if trimmed == "" || strings.has_prefix(trimmed, "#") {
+			continue
+		}
+		colon := strings.index(trimmed, ": ")
+		if colon <= 0 {
+			return {}, fmt.tprintf("line %d has no `key: value` form", line_number)
+		}
+		word := trimmed[:colon]
+		value := strings.trim_space(trimmed[colon + 2:])
+		key: Recipe_Key
+		known := false
+		for candidate in Recipe_Key {
+			if RECIPE_KEY_WORDS[candidate] == word {
+				key = candidate
+				known = true
+			}
+		}
+		if !known {
+			return {}, fmt.tprintf("line %d has the unknown key `%s`", line_number, word)
+		}
+		if value == "" {
+			return {}, fmt.tprintf("line %d has no value", line_number)
+		}
+		seen[key] += 1
+		switch key {
+		case .Recipe:
+			if value != name {
+				return {}, fmt.tprintf("the recipe is `%s`, expected `%s`", value, name)
+			}
+		case .Source:
+			pin.source = value
+		case .Source_Hash:
+			if len(value) != SOURCE_HASH_LENGTH || !strings.has_prefix(value, "sha256-") {
+				return {}, fmt.tprintf("the source hash `%s` is not `sha256-` and 44 characters of base64", value)
+			}
+			pin.source_hash = value
+		case .Unpack:
+			if value != "tar.gz" && value != "zip" {
+				return {}, fmt.tprintf("unpack must be `tar.gz` or `zip`, found `%s`", value)
+			}
+		case .Runtime:
+			if value != "thin_libc" {
+				return {}, fmt.tprintf("the runtime must be `thin_libc`, found `%s`", value)
+			}
+		case .Manifest:
+			if value != fmt.tprintf("%s.manifest", name) {
+				return {}, fmt.tprintf("the manifest must be `%s.manifest`, found `%s`", name, value)
+			}
+			fallthrough
+		case .Patch, .Adapter, .Force_Include, .Include:
+			if strings.contains(value, "..") || strings.has_prefix(value, "/") {
+				return {}, fmt.tprintf("line %d names `%s` outside the folder of the package", line_number, value)
+			}
+			if !os.exists(join_path(package_dir, value)) {
+				return {}, fmt.tprintf("line %d names `%s`, which the package does not have", line_number, value)
+			}
+		case .Version, .Root, .Compile, .Define, .Flag, .Test:
+		}
+	}
+	for key in RECIPE_SINGLE_KEYS {
+		if seen[key] != 1 {
+			return {}, fmt.tprintf("the key `%s` must appear once, found %d", RECIPE_KEY_WORDS[key], seen[key])
+		}
+	}
+	return pin, ""
+}
+
+// manifest_module_check verifies that a manifest describes the module name.
+manifest_module_check :: proc(content: string, name: string) -> string {
+	remaining := content
+	for raw_line in strings.split_lines_iterator(&remaining) {
+		trimmed := strings.trim_space(raw_line)
+		if strings.has_prefix(trimmed, "module:") {
+			actual := strings.trim_space(trimmed[len("module:"):])
+			if actual != name {
+				return fmt.tprintf("the manifest describes the module `%s`, expected `%s`", actual, name)
+			}
+			return ""
+		}
+	}
+	return "the manifest has no `module:` line"
+}
+
+// lex_pins_check refuses a hash in a Lex file: the recipe is the only place
+// of the hash of an upstream source.
+lex_pins_check :: proc(content: string) -> string {
+	if strings.contains(content, "sha256-") {
+		return "holds a source hash; the recipe is its only place"
 	}
 	return ""
 }
@@ -357,6 +516,35 @@ check_package_tree :: proc(pkg_dir: string, problems: ^[dynamic]string, allocato
 	}
 }
 
+// check_c_package validates the files of a C package: its recipe, its
+// manifest, its entry, and no module.txt. pins maps each archive to the hash
+// that the first recipe of that archive gives.
+@(private = "file")
+check_c_package :: proc(name: string, package_dir: string, recipe: string, pins: ^map[string]string, problems: ^[dynamic]string, allocator := context.temp_allocator) {
+	pin, issue := recipe_check(recipe, name, package_dir)
+	if issue != "" {
+		append(problems, fmt.aprintf("pkgs/%s/%s.recipe: %s", name, name, issue, allocator = allocator))
+		return
+	}
+	if known, found := pins[pin.source]; found && known != pin.source_hash {
+		append(problems, fmt.aprintf("pkgs/%s/%s.recipe pins %s with %s; another recipe pins it with %s", name, name, pin.source, pin.source_hash, known, allocator = allocator))
+	} else if !found {
+		pins[pin.source] = pin.source_hash
+	}
+	manifest_path := join_path(package_dir, fmt.tprintf("%s.manifest", name))
+	if manifest_bytes, manifest_err := os.read_entire_file(manifest_path, context.temp_allocator); manifest_err == nil {
+		if manifest_issue := manifest_module_check(string(manifest_bytes), name); manifest_issue != "" {
+			append(problems, fmt.aprintf("pkgs/%s/%s.manifest: %s", name, name, manifest_issue, allocator = allocator))
+		}
+	}
+	if !os.exists(join_path(package_dir, fmt.tprintf("%s_entry.c", name))) {
+		append(problems, fmt.aprintf("pkgs/%s has no `%s_entry.c`", name, name, allocator = allocator))
+	}
+	if os.exists(join_path(package_dir, "module.txt")) {
+		append(problems, fmt.aprintf("pkgs/%s is a C package: its recipe and its manifest replace `module.txt`", name, allocator = allocator))
+	}
+}
+
 // check_repository validates top-level files, every package under pkgs/,
 // zero-POSIX source compliance, changelog.d/, ROADMAP.md, and src/md/.
 check_repository :: proc(root: string, allocator := context.temp_allocator) -> []string {
@@ -386,6 +574,15 @@ check_repository :: proc(root: string, allocator := context.temp_allocator) -> [
 	root_project := proj_err == nil ? string(root_project_bytes) : ""
 	root_pins := pins_err == nil ? string(root_pins_bytes) : ""
 
+	if issue := lex_pins_check(root_pins); issue != "" {
+		append(&problems, fmt.aprintf("pins.lex %s", issue, allocator = allocator))
+	}
+	// The shared glue of the C packages follows the zero-POSIX rule too.
+	if os.exists(join_path(root, "glue")) {
+		check_package_tree(join_path(root, "glue"), &problems, allocator)
+	}
+	pins := make(map[string]string, context.temp_allocator)
+
 	packages, pkg_err := discover_packages(root, context.temp_allocator)
 	if pkg_err != "" {
 		append(&problems, strings.clone(pkg_err, allocator))
@@ -406,10 +603,22 @@ check_repository :: proc(root: string, allocator := context.temp_allocator) -> [
 					append(&problems, fmt.aprintf("pkgs/%s is missing `%s`", pkg_name, req, allocator = allocator))
 				}
 			}
-			mod_txt_path := join_path(pkg_dir, "module.txt")
-			if mod_bytes, mod_err := os.read_entire_file(mod_txt_path, context.temp_allocator); mod_err == nil {
-				if issue := module_txt_check(string(mod_bytes), pkg_name); issue != "" {
-					append(&problems, fmt.aprintf("pkgs/%s: %s", pkg_name, issue, allocator = allocator))
+			if pins_bytes, pins_package_err := os.read_entire_file(join_path(pkg_dir, "pins.lex"), context.temp_allocator); pins_package_err == nil {
+				if issue := lex_pins_check(string(pins_bytes)); issue != "" {
+					append(&problems, fmt.aprintf("pkgs/%s/pins.lex %s", pkg_name, issue, allocator = allocator))
+				}
+			}
+			recipe_path := join_path(pkg_dir, fmt.tprintf("%s.recipe", pkg_name))
+			if recipe_bytes, recipe_err := os.read_entire_file(recipe_path, context.temp_allocator); recipe_err == nil {
+				check_c_package(pkg_name, pkg_dir, string(recipe_bytes), &pins, &problems, allocator)
+			} else {
+				mod_txt_path := join_path(pkg_dir, "module.txt")
+				if mod_bytes, mod_err := os.read_entire_file(mod_txt_path, context.temp_allocator); mod_err == nil {
+					if issue := module_txt_check(string(mod_bytes), pkg_name); issue != "" {
+						append(&problems, fmt.aprintf("pkgs/%s: %s", pkg_name, issue, allocator = allocator))
+					}
+				} else {
+					append(&problems, fmt.aprintf("pkgs/%s has no `%s.recipe` and no `module.txt`", pkg_name, pkg_name, allocator = allocator))
 				}
 			}
 			check_package_tree(pkg_dir, &problems, allocator)

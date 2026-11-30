@@ -1,0 +1,126 @@
+miniaudio takes each target that is not Win32 as POSIX. Its implementation
+then includes sched.h, sys/time.h, pthread.h, sys/stat.h, strings.h, wchar.h
+and stdalign.h, and calls select(), fstat(), wcslen(), wcsrtombs() and
+_mm_getcsr(), even with MA_NO_DEVICE_IO and MA_NO_THREADING. The thin libc of
+modus has none of these. With MA_GLUE_THIN_LIBC, which miniaudio_conf.h
+defines, the implementation includes none of these headers: ma_sleep (used by
+the devices only) and ma_copy_string_w (used by the resource manager only)
+are not compiled, the denormal mode stays as it is, and ma_wfopen and the
+size of a stdio file give MA_NOT_IMPLEMENTED.
+
+--- a/miniaudio.h
++++ b/miniaudio.h
+@@ -4054,7 +4054,9 @@
+ versions of Visual Studio, which I've confirmed with at least VC6.
+ */
+ #if !defined(_MSC_VER) && defined (__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
++    #ifndef MA_GLUE_THIN_LIBC
+     #include <stdalign.h>
++    #endif
+     #define MA_ATOMIC(alignment, type)            _Alignas(alignment) type
+ #else
+     #if defined(__GNUC__)
+@@ -11445,7 +11447,7 @@
+ 
+ #include <stdarg.h>
+ #include <stdio.h>
+-#if !defined(_MSC_VER) && !defined(__DMC__)
++#if !defined(_MSC_VER) && !defined(__DMC__) && !defined(MA_GLUE_THIN_LIBC)
+     #include <strings.h>    /* For strcasecmp(). */
+     #include <wchar.h>      /* For wcslen(), wcsrtombs() */
+ #endif
+@@ -11472,7 +11474,7 @@
+     typedef struct ma_IUnknown  ma_IUnknown;
+ #endif
+ 
+-#if !defined(MA_WIN32)
++#if !defined(MA_WIN32) && !defined(MA_GLUE_THIN_LIBC)
+ #include <sched.h>
+ #include <sys/time.h>   /* select() (used for ma_sleep()). */
+ #include <pthread.h>
+@@ -11482,7 +11484,9 @@
+ #include <time.h>       /* For nanosleep() */
+ #endif
+ 
++#ifndef MA_GLUE_THIN_LIBC
+ #include <sys/stat.h>   /* For fstat(), etc. */
++#endif
+ 
+ #ifdef MA_EMSCRIPTEN
+ #include <emscripten/emscripten.h>
+@@ -11870,7 +11874,7 @@
+ }
+ 
+ 
+-#if !defined(MA_EMSCRIPTEN)
++#if !defined(MA_EMSCRIPTEN) && !defined(MA_GLUE_THIN_LIBC)
+ #ifdef MA_WIN32
+ static void ma_sleep__win32(ma_uint32 milliseconds)
+ {
+@@ -11972,7 +11976,7 @@
+     }
+     #elif defined(MA_X86) || defined(MA_X64)
+     {
+-        #if defined(__SSE2__) && !(defined(__TINYC__) || defined(__WATCOMC__) || defined(__COSMOPOLITAN__)) /* <-- Add compilers that lack support for _mm_getcsr() and _mm_setcsr() to this list. */
++        #if defined(__SSE2__) && !(defined(__TINYC__) || defined(__WATCOMC__) || defined(__COSMOPOLITAN__)) && !defined(MA_GLUE_THIN_LIBC) /* <-- Add compilers that lack support for _mm_getcsr() and _mm_setcsr() to this list. */
+         {
+             prevState = _mm_getcsr();
+             _mm_setcsr(prevState | MA_MM_DENORMALS_ZERO_MASK | MA_MM_FLUSH_ZERO_MASK);
+@@ -12012,7 +12016,7 @@
+     }
+     #elif defined(MA_X86) || defined(MA_X64)
+     {
+-        #if defined(__SSE2__) && !(defined(__TINYC__) || defined(__WATCOMC__) || defined(__COSMOPOLITAN__))   /* <-- Add compilers that lack support for _mm_getcsr() and _mm_setcsr() to this list. */
++        #if defined(__SSE2__) && !(defined(__TINYC__) || defined(__WATCOMC__) || defined(__COSMOPOLITAN__)) && !defined(MA_GLUE_THIN_LIBC)   /* <-- Add compilers that lack support for _mm_getcsr() and _mm_setcsr() to this list. */
+         {
+             _mm_setcsr(prevState);
+         }
+@@ -12685,6 +12689,7 @@
+     return dst;
+ }
+ 
++#ifndef MA_GLUE_THIN_LIBC
+ MA_API MA_NO_INLINE wchar_t* ma_copy_string_w(const wchar_t* src, const ma_allocation_callbacks* pAllocationCallbacks)
+ {
+     size_t sz = wcslen(src)+1;
+@@ -12697,6 +12702,7 @@
+ 
+     return dst;
+ }
++#endif
+ 
+ 
+ 
+@@ -13192,6 +13198,10 @@
+     #endif
+         (void)pAllocationCallbacks;
+     }
++#elif defined(MA_GLUE_THIN_LIBC)
++    /* The thin libc of modus has no conversion of a wide path to a path of bytes. */
++    (void)pAllocationCallbacks;
++    return MA_NOT_IMPLEMENTED;
+ #else
+     /*
+     Use fopen() on anything other than Windows. Requires a conversion. This is annoying because fopen() is locale specific. The only real way I can
+@@ -59411,6 +59421,13 @@
+ 
+ static ma_result ma_default_vfs_info__stdio(ma_vfs* pVFS, ma_vfs_file file, ma_file_info* pInfo)
+ {
++#if defined(MA_GLUE_THIN_LIBC)
++    /* The thin libc of modus has no fstat(). */
++    (void)pVFS;
++    (void)file;
++    (void)pInfo;
++    return MA_NOT_IMPLEMENTED;
++#else
+     int fd;
+     struct stat info;
+ 
+@@ -59432,6 +59449,7 @@
+     pInfo->sizeInBytes = info.st_size;
+ 
+     return MA_SUCCESS;
++#endif
+ }
+ #endif
+ 

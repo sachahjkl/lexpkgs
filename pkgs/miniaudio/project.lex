@@ -1,17 +1,8 @@
-// miniaudio: zero-POSIX pure DSP mixer and resampler for modus audio rings.
+// miniaudio: the resampler and the mixer of miniaudio for modus audio rings.
 let
   default_build = {
     source = here(),
     target = "miniaudio",
-    defines = [
-      "MA_NO_DEVICE_IO",
-      "MA_NO_THREADING",
-      "MA_NO_STDIO",
-      "MA_NO_RUNTIME_LINKING",
-      "MA_NO_ENCODING",
-      "MA_NO_RESOURCE_MANAGER",
-      "MA_NO_ENGINE",
-    ],
     heap = 8 MiB,
   },
   release_build = default_build with { heap = 16 MiB },

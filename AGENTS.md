@@ -9,6 +9,14 @@ Read `src/md/README.md` and `src/md/architecture.md` before changing any package
 - Every C or Odin library module must operate on caller-lent memory buffers, explicit capability handles, or store VFS callbacks.
 - Freestanding Odin packages in `pkgs/` must not import `core:*` packages outside `#+build !freestanding` tests.
 
+## C packages
+
+- Follow `src/md/c_packages.md`: `<name>.recipe` (the only pin), `<name>.manifest`, `<name>_entry.c`, optional `<name>_conf.h` and `patches/`.
+- Compile the real upstream library. Never write a stub, a placeholder comment or a false success: an export that cannot do its job gives a typed refusal.
+- Type each manifest parameter (`bytes(...)`, `table(...)`, `record(...)`, `enum(...)`, `text`). Never type an address as `integer`.
+- Each export that can fail takes the error record of the modus contract as its last parameter and returns `Modus_Answer`.
+- Each package has `tests/<name>_test.odin` with real data, edges and refusals first. Run `odin run tools/lexpkgs -- test` in `nix develop`.
+
 ## Code and naming
 
 - Use Controlled Technical Language in all prose and comments: short active sentences, one term per concept, and only `can`, `will`, and `must` as modal verbs.
@@ -20,7 +28,7 @@ Read `src/md/README.md` and `src/md/architecture.md` before changing any package
 ## Automation
 
 - Put all repository automation in `tools/lexpkgs/` using the Odin standard library only.
-- Run commands with `odin run tools/lexpkgs -- <command>` (`list`, `check`, `publish`).
+- Run commands with `odin run tools/lexpkgs -- <command>` (`list`, `check`, `test`, `publish`).
 
 ## Changelog
 

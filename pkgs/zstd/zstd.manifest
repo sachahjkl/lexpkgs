@@ -1,45 +1,51 @@
 module: zstd
-about: Zero-POSIX Zstandard 1.5.7 frame compressor and decompressor with checksums over a caller-lent arena.
+about: Zstandard 1.5.7: frames with the checksum of their content, compressed and decompressed over an arena that the caller lends.
 library: no
 
-export zstd_heap_bind
-  about: Bind the codec allocator to a caller-lent arena; return 0 on success or -1 on refusal.
-  param arena: integer
-  param size: integer
-  result: integer
+record Error_Record size=56
+  field kind offset=0 type=i64
+  field unit offset=8 type=i64
+  field operation offset=16 type=i64
+  field argument offset=24 type=i64
+  field value offset=32 type=i64
+  field limit offset=40 type=i64
+  field found offset=48 type=i64
 
-export zstd_heap_live_bytes
-  about: Return currently allocated bytes in the bound arena, or -1 when unbound.
-  result: integer
-
-export zstd_compress_bound
-  about: Return the worst-case compressed frame size in bytes for count input bytes.
-  param count: integer
-  result: integer
+record Frame_Info size=16
+  field content_bytes offset=0 type=size_bytes
+  field has_checksum offset=8 type=u8
+  field content_size_known offset=9 type=u8
 
 export zstd_compress
-  about: Compress bytes into one checksummed Zstandard frame; return frame length or negated ZSTD_ErrorCode.
-  param source: integer
-  param count: integer
-  param destination: integer
-  param capacity: integer
+  about: Compress content into one frame with its content size and checksum, after the bytes of frame; give the length of the frame.
+  param content: bytes(read)
+  param frame: bytes(append)
   param level: integer
+  param arena: bytes(change)
   result: integer
+  error_record: Error_Record
 
 export zstd_decompress
-  about: Decompress one or more Zstandard frames into destination; return byte count or negated ZSTD_ErrorCode.
-  param source: integer
-  param count: integer
-  param destination: integer
-  param capacity: integer
+  about: Decompress the frames of frame after the bytes of content, and check each checksum; give the length of the content.
+  param frame: bytes(read)
+  param content: bytes(append)
+  param arena: bytes(change)
   result: integer
+  error_record: Error_Record
 
-export zstd_frame_content_size
-  about: Inspect the declared content size of a Zstandard frame header, or return a negated ZSTD_ErrorCode.
-  param source: integer
-  param count: integer
+export zstd_compress_bound
+  about: Give the largest frame of a count of bytes of content.
+  param count: integer(size_bytes)
   result: integer
+  error_record: Error_Record
+
+export zstd_frame_info
+  about: Read the header of the first frame of frame and append one Frame_Info row.
+  param frame: bytes(read)
+  param info: table(Frame_Info, append)
+  result: integer
+  error_record: Error_Record
 
 export zstd_version_number
-  about: Return the packed Zstandard library version number.
+  about: Give the version number of zstd, 10507 for 1.5.7.
   result: integer

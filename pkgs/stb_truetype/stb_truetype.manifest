@@ -1,35 +1,46 @@
 module: stb_truetype
-about: Zero-POSIX memory-buffer TrueType font metrics and alpha glyph rasterizer (STBTT_STATIC).
+about: stb_truetype 1.26: the vertical metrics of a TrueType font, and one glyph as an 8-bit alpha bitmap, from font bytes that the module checks before stb_truetype reads them. A codepoint that the font lacks is refused with Nothing_Has_That_Name, never drawn as the glyph 0.
 library: no
 
-enum Font_Status u8
-  member ok = 0
-  member empty_input = 1
-  member invalid_sfnt_header = 2
-  member output_too_small = 3
-  member pixel_height_out_of_range = 4
+record Error_Record size=56
+  field kind offset=0 type=i64
+  field unit offset=8 type=i64
+  field operation offset=16 type=i64
+  field argument offset=24 type=i64
+  field value offset=32 type=i64
+  field limit offset=40 type=i64
+  field found offset=48 type=i64
 
-record Font_Metrics size=24
-  field table_count offset=0 type=u32
-  field units_per_em offset=4 type=u32
-  field ascent offset=8 type=i32
-  field descent offset=12 type=i32
-  field line_gap offset=16 type=i32
-  field status offset=20 type=u32
+record Metrics size=40
+  field ascent offset=0 type=i64
+  field descent offset=8 type=i64
+  field line_gap offset=16 type=i64
+  field units_per_em offset=24 type=i64
+  field glyph_count offset=32 type=i64
 
-export font_inspect_metrics
-  about: Parse SFNT header and vertical font metrics from caller-lent font bytes in memory.
-  param font_bytes: integer
-  param font_length: integer
-  param metrics_out: integer
+record Glyph size=56
+  field width offset=0 type=i64
+  field height offset=8 type=i64
+  field x_offset offset=16 type=i64
+  field y_offset offset=24 type=i64
+  field advance_width offset=32 type=i64
+  field left_side_bearing offset=40 type=i64
+  field glyph_index offset=48 type=i64
+
+export stb_truetype_read_metrics
+  about: Check the font and append one Metrics row: ascent, descent and line gap in font units (hhea), the units per em (head) and the glyph count (maxp).
+  param font: bytes(read)
+  param metrics: table(Metrics, append)
   result: integer
+  error_record: Error_Record
 
-export font_rasterize_codepoint
-  about: Rasterize one Unicode codepoint into a caller-lent 8-bit alpha bitmap buffer.
-  param font_bytes: integer
-  param font_length: integer
+export stb_truetype_rasterize
+  about: Draw the glyph of a codepoint (0 to 0x10FFFF) at a pixel height (1 to 1024) as rows of 8-bit coverage after the bytes of bitmap, and append one Glyph row; give the bytes of the bitmap. A codepoint that the font lacks gives Nothing_Has_That_Name.
+  param font: bytes(read)
   param codepoint: integer
   param pixel_height: integer
-  param bitmap_out: integer
-  param bitmap_capacity: integer
+  param bitmap: bytes(append)
+  param glyph: table(Glyph, append)
+  param arena: bytes(change)
   result: integer
+  error_record: Error_Record

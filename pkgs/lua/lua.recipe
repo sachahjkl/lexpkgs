@@ -1,11 +1,15 @@
-# Lua 5.4.7 on modus: sandboxed pure-computation VM over a caller-lent arena.
-# Explicitly omits liolib.c, loslib.c, and loadlib.c to enforce zero POSIX surface.
+# Lua 5.4.7 on modus: the core, the auxiliary library and the libraries that
+# reach no host. The recipe compiles no liolib.c, loslib.c or loadlib.c: a
+# script reads no file, no clock and no C module. The patch includes
+# lua_conf.h at the end of luaconf.h.
 recipe: lua
 version: 5.4.7
 source: https://www.lua.org/ftp/lua-5.4.7.tar.gz
 source_hash: sha256-n79eKO+GxphY9tPTTszDLpEcGii0Eg/z6EqqcM+/HjA=
 unpack: tar.gz
 root: lua-5.4.7/src
+runtime: thin_libc
+patch: patches/0001-include-the-configuration-of-modus.patch
 compile: lapi.c
 compile: lcode.c
 compile: lctype.c
@@ -33,13 +37,11 @@ compile: lstrlib.c
 compile: ltablib.c
 compile: lutf8lib.c
 compile: lmathlib.c
+adapter: lua_output.c
+adapter: lua_entry.c
 manifest: lua.manifest
-flag: --target=x86_64-unknown-none-elf
-flag: -std=gnu11
-flag: -O2
-flag: -ffreestanding
-flag: -nostdinc
-flag: -fPIC
-flag: -fvisibility=hidden
-flag: -fno-stack-protector
-flag: -fno-common
+test: run scripts of arithmetic, closures, tables, metamethods, coroutines, pcall and the string, math and utf8 libraries, and compare the output of print
+test: give the status and the diagnostic of a syntax error, a runtime error, an error object that is not a string and a memory error during the run
+test: refuse an empty script and an arena too small for a state, with the error record
+test: cut an output and a diagnostic too small, and record the cut in the summary
+test: find no io, os, package or require, and each block of the heap given back after lua_close

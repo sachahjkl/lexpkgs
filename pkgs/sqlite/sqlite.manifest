@@ -1,5 +1,5 @@
 module: sqlite
-about: Zero-POSIX SQLite 3.54.1 over modus store-backed VFS (SQLITE_OS_OTHER=1) with typed records and dirty-page range tracking.
+about: SQLite 3.54.1: SQL over database bytes that the caller lends for each call, with typed rows and the dirty 4 KiB pages to commit.
 library: no
 
 enum Value_Kind u8
@@ -9,6 +9,15 @@ enum Value_Kind u8
   member real_bits = 3
   member text = 4
   member blob = 5
+
+record Error_Record size=56
+  field kind offset=0 type=i64
+  field unit offset=8 type=i64
+  field operation offset=16 type=i64
+  field argument offset=24 type=i64
+  field value offset=32 type=i64
+  field limit offset=40 type=i64
+  field found offset=48 type=i64
 
 record Open_Options size=32
   field fresh offset=0 type=u8
@@ -26,23 +35,82 @@ record Session_Info size=32
   field open offset=28 type=u8
   field read_only offset=29 type=u8
 
+record Column_Row size=72
+  field column_index offset=0 type=u32
+  field declared_kind offset=4 type=u8
+  field name_length offset=5 type=u8
+  field name_truncated offset=6 type=u8
+  field name offset=8 type=text(64)
+
+record Cell_Row size=32
+  field row_index offset=0 type=u32
+  field column_index offset=4 type=u32
+  field value_kind offset=8 type=u8
+  field integer_or_bits offset=16 type=i64
+  field payload_offset offset=24 type=u32
+  field payload_length offset=28 type=u32
+
+record Query_Summary size=40
+  field column_count offset=0 type=u32
+  field row_count offset=4 type=u32
+  field changes offset=8 type=i64
+  field dirty_pages offset=16 type=u64
+  field database_bytes offset=24 type=size_bytes
+  field has_rows offset=32 type=u8
+
 record Dirty_Range_Row size=16
   field byte_offset offset=0 type=u64
   field byte_length offset=8 type=u64
 
-export session_open
-  about: Open main.db over caller-lent database bytes with SQLITE_OS_OTHER=1 and return one Session_Info row.
+export sqlite_session_open
+  about: Open main.db over the database bytes, check an existing database, and append one Session_Info row.
   param options: record(Open_Options)
   param database: bytes(change)
   param info: table(Session_Info, append)
   result: integer
+  error_record: Error_Record
 
-export session_dirty_ranges
-  about: Append coalesced dirty 4 KiB byte ranges for incremental copy-on-write storage commits.
+export sqlite_session_execute
+  about: Run the statements of sql as one change, and append the columns, the cells and the payload of the last statement that gives rows, and one Query_Summary row; give the row count.
+  param sql: text
+  param database: bytes(change)
+  param columns: table(Column_Row, append)
+  param cells: table(Cell_Row, append)
+  param payload: bytes(append)
+  param diagnostic: bytes(append)
+  param summary: table(Query_Summary, append)
+  result: integer
+  error_record: Error_Record
+
+export sqlite_session_dirty_ranges
+  about: Append the dirty 4 KiB pages of main.db as ranges of bytes inside its current size; give the range count.
   param ranges: table(Dirty_Range_Row, append)
   result: integer
+  error_record: Error_Record
 
-export session_close
-  about: Close main.db and release the MEMSYS5 heap arena cleanly.
+export sqlite_session_mark_synced
+  about: Clear the dirty pages of main.db after the caller commits the ranges to its storage.
+  result: integer
+  error_record: Error_Record
+
+export sqlite_session_info
+  about: Append one Session_Info row; give 1 when a session is open and 0 otherwise.
+  param info: table(Session_Info, append)
+  result: integer
+  error_record: Error_Record
+
+export sqlite_session_last_diagnostic
+  about: Append the last diagnostic of SQLite in UTF-8; give its length.
+  param diagnostic: bytes(append)
+  result: integer
+  error_record: Error_Record
+
+export sqlite_session_close
+  about: Close main.db, roll back an open transaction into the database bytes, and end SQLite.
   param database: bytes(change)
+  result: integer
+  error_record: Error_Record
+
+export sqlite_version_number
+  about: Give the version number of SQLite, 3054001 for 3.54.1.
   result: integer

@@ -3,7 +3,6 @@ let
   default_build = {
     source = here(),
     target = "stb_vorbis",
-    defines = ["STB_VORBIS_NO_STDIO", "STB_VORBIS_NO_PUSHDATA_API"],
     heap = 8 MiB,
   },
   release_build = default_build with { heap = 16 MiB },

@@ -1,0 +1,18 @@
+# stb_vorbis 1.22 on modus: Ogg Vorbis streams decoded from memory into
+# interleaved signed 16-bit samples. The decoder takes each byte of its memory
+# from the arena that the caller lends (stb_vorbis_alloc), and calls no heap.
+# The four stb packages share one pinned archive of the stb repository.
+recipe: stb_vorbis
+version: 1.22
+source: https://github.com/nothings/stb/archive/f58f558c120e9b32c217290b80bad1a0729fbb2c.tar.gz
+source_hash: sha256-vhpdrZrDj0Lvir8AvX23dhAWYbd2A/gy/MC66EPYKEY=
+unpack: tar.gz
+root: stb-f58f558c120e9b32c217290b80bad1a0729fbb2c
+runtime: thin_libc
+force_include: stb_vorbis_conf.h
+compile: stb_vorbis.c
+adapter: stb_vorbis_entry.c
+manifest: stb_vorbis.manifest
+test: read the channels, the rate and the frames of a sound of the freedesktop sound theme, and compare them with its identification header and with the decode of libvorbis
+test: decode the sound into interleaved signed 16-bit samples, and bound their difference from the samples of libvorbis
+test: refuse an empty stream, a cut stream, bytes that are not Ogg, an Ogg stream that is not Vorbis, an output too small and an arena too small, with the error record

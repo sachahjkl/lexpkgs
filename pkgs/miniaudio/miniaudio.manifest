@@ -1,30 +1,36 @@
 module: miniaudio
-about: Zero-POSIX pure DSP mixer and linear resampler (MA_NO_DEVICE_IO, MA_NO_THREADING, MA_NO_STDIO) operating on lent PCM buffers for modus audio rings.
+about: miniaudio 0.11.21: the linear resampler, the volume and the clipping of miniaudio over interleaved signed 16-bit samples.
 library: no
 
-enum Audio_Mix_Status u8
-  member ok = 0
-  member empty_input = 1
-  member channels_out_of_range = 2
-  member rate_out_of_range = 3
-  member frames_out_of_range = 4
+record Error_Record size=56
+  field kind offset=0 type=i64
+  field unit offset=8 type=i64
+  field operation offset=16 type=i64
+  field argument offset=24 type=i64
+  field value offset=32 type=i64
+  field limit offset=40 type=i64
+  field found offset=48 type=i64
 
-export audio_mix_pcm16_saturating
-  about: Mix source signed 16-bit PCM frames into destination with Q15 gain and saturation, returning mixed frame count.
-  param destination_pcm: integer
-  param source_pcm: integer
-  param frame_count: integer
-  param channel_count: integer
-  param gain_q15: integer
+export miniaudio_resample
+  about: Resample the interleaved signed 16-bit frames of source from source_rate to destination_rate with the linear resampler of miniaudio, after the bytes of destination; give the bytes written.
+  param source: bytes(read)
+  param destination: bytes(append)
+  param channels: integer
+  param source_rate: integer
+  param destination_rate: integer
+  param arena: bytes(change)
   result: integer
+  error_record: Error_Record
 
-export audio_resample_linear_pcm16
-  about: Resample interleaved signed 16-bit PCM frames between two sample rates into a caller-lent buffer.
-  param source_pcm: integer
-  param source_frames: integer
-  param source_rate_hz: integer
-  param destination_pcm: integer
-  param destination_frames: integer
-  param destination_rate_hz: integer
-  param channel_count: integer
+export miniaudio_mix
+  about: Add the interleaved signed 16-bit frames of source, times gain in units of 1/256, to the frames of destination, and clip each sum to 16 bits; give the frames mixed.
+  param source: bytes(read)
+  param destination: bytes(change)
+  param channels: integer
+  param gain: integer
+  result: integer
+  error_record: Error_Record
+
+export miniaudio_version_number
+  about: Give the version number of miniaudio, 1121 for 0.11.21.
   result: integer

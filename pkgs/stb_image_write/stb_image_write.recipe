@@ -1,0 +1,16 @@
+# stb_image_write 1.16 on modus: RGBA8 pixels encoded as PNG, BMP or TGA
+# through the write callbacks of the library, with the PNG compression over a
+# heap of the arena that the caller lends. The library is one header: the
+# entry defines STB_IMAGE_WRITE_IMPLEMENTATION and includes it, so the recipe
+# compiles no file of the source.
+recipe: stb_image_write
+version: 1.16
+source: https://github.com/nothings/stb/archive/f58f558c120e9b32c217290b80bad1a0729fbb2c.tar.gz
+source_hash: sha256-vhpdrZrDj0Lvir8AvX23dhAWYbd2A/gy/MC66EPYKEY=
+unpack: tar.gz
+root: stb-f58f558c120e9b32c217290b80bad1a0729fbb2c
+runtime: thin_libc
+adapter: stb_image_write_entry.c
+manifest: stb_image_write.manifest
+test: encode a drawn image with gradients and alpha as PNG, BMP and TGA, decode the PNG with core:image/png and each file with the module of stb_image, and compare the pixels
+test: refuse empty pixels, a pixel count that does not match the dimensions, dimensions past the limit, an output too small, an arena too small and a format word out of Image_Format, with the error record

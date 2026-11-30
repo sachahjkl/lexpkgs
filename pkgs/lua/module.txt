@@ -1,3 +1,0 @@
-name: lua
-defines: MODUS_LUA_NO_IO=1 MODUS_LUA_NO_OS=1
-library: no

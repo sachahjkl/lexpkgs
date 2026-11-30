@@ -1,25 +1,28 @@
 module: stb_image_write
-about: Zero-POSIX memory-callback PNG, TGA, and BMP image encoder (STBIW_NO_STDIO).
+about: stb_image_write 1.16: RGBA8 pixels encoded as a PNG, BMP or TGA file, with the PNG compression over an arena that the caller lends.
 library: no
 
-enum Image_Encode_Format u8
+record Error_Record size=56
+  field kind offset=0 type=i64
+  field unit offset=8 type=i64
+  field operation offset=16 type=i64
+  field argument offset=24 type=i64
+  field value offset=32 type=i64
+  field limit offset=40 type=i64
+  field found offset=48 type=i64
+
+enum Image_Format u8
   member png = 1
-  member tga = 2
-  member bmp = 3
+  member bmp = 2
+  member tga = 3
 
-enum Image_Encode_Status u8
-  member ok = 0
-  member empty_input = 1
-  member unsupported_format = 2
-  member output_too_small = 3
-  member dimensions_out_of_range = 4
-
-export image_encode_to_buffer
-  about: Encode RGBA8 pixels into a caller-lent output byte buffer using the requested Image_Encode_Format.
-  param format_word: integer
-  param pixels_rgba: integer
+export stb_image_write_encode
+  about: Encode the RGBA8 pixels of an image of width by height as a file of format after the bytes of encoded, and give the length of the file. Only PNG uses the arena.
+  param pixels: bytes(read)
   param width: integer
   param height: integer
-  param output_bytes: integer
-  param output_capacity: integer
+  param format: enum(Image_Format)
+  param encoded: bytes(append)
+  param arena: bytes(change)
   result: integer
+  error_record: Error_Record

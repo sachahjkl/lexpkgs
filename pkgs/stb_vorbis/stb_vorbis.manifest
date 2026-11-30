@@ -1,34 +1,35 @@
 module: stb_vorbis
-about: Zero-POSIX memory-buffer Ogg Vorbis decoder (STB_VORBIS_NO_STDIO) producing interleaved 16-bit PCM frames.
+about: stb_vorbis 1.22: Ogg Vorbis streams decoded from memory into interleaved signed 16-bit samples, over an arena that the caller lends.
 library: no
 
-enum Vorbis_Status u8
-  member ok = 0
-  member empty_input = 1
-  member invalid_ogg_header = 2
-  member output_too_small = 3
-  member arena_exhausted = 4
+record Error_Record size=56
+  field kind offset=0 type=i64
+  field unit offset=8 type=i64
+  field operation offset=16 type=i64
+  field argument offset=24 type=i64
+  field value offset=32 type=i64
+  field limit offset=40 type=i64
+  field found offset=48 type=i64
 
-record Vorbis_Stream_Info size=16
+record Stream_Info size=24
   field channels offset=0 type=u32
   field sample_rate offset=4 type=u32
-  field decoded_frames offset=8 type=u32
-  field status offset=12 type=u32
+  field frames offset=8 type=u64
+  field frames_known offset=16 type=u8
 
-export vorbis_probe_ogg
-  about: Verify Ogg capture header and inspect Vorbis stream metadata from caller-lent bytes.
-  param ogg_bytes: integer
-  param ogg_length: integer
-  param info_out: integer
+export stb_vorbis_read_info
+  about: Open the Ogg Vorbis stream in the arena and append one Stream_Info row: its channels, its sample rate and its frames.
+  param stream: bytes(read)
+  param info: table(Stream_Info, append)
+  param arena: bytes(change)
   result: integer
+  error_record: Error_Record
 
-export vorbis_decode_pcm16
-  about: Decode an Ogg Vorbis memory buffer into caller-lent interleaved signed 16-bit PCM samples.
-  param ogg_bytes: integer
-  param ogg_length: integer
-  param pcm_out: integer
-  param pcm_capacity_bytes: integer
-  param scratch_arena: integer
-  param scratch_bytes: integer
-  param info_out: integer
+export stb_vorbis_decode
+  about: Decode the whole Ogg Vorbis stream after the bytes of samples as interleaved signed 16-bit little-endian samples, append one Stream_Info row, and give the bytes of the samples.
+  param stream: bytes(read)
+  param samples: bytes(append)
+  param info: table(Stream_Info, append)
+  param arena: bytes(change)
   result: integer
+  error_record: Error_Record

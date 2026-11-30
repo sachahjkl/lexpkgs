@@ -1,3 +1,0 @@
-name: stb_image_write
-defines: STBIW_NO_STDIO=1
-library: no

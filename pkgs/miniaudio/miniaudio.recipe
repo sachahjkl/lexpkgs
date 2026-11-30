@@ -1,0 +1,18 @@
+# miniaudio 0.11.21 on modus: the linear resampler, the volume and the
+# clipping of miniaudio over interleaved signed 16-bit samples. miniaudio is
+# one header: the entry compiles its implementation. The patch keeps the
+# implementation from the POSIX headers that it includes on each target that
+# is not Win32.
+recipe: miniaudio
+version: 0.11.21
+source: https://github.com/mackron/miniaudio/archive/4a5b74bef029b3592c54b6048650ee5f972c1a48.tar.gz
+source_hash: sha256-qstj9XFgghDmnFVi64qePRy5Nr3uei64/7xA9jiI2Og=
+unpack: tar.gz
+root: miniaudio-4a5b74bef029b3592c54b6048650ee5f972c1a48
+runtime: thin_libc
+patch: patches/0001-include-no-posix-header-on-modus.patch
+adapter: miniaudio_entry.c
+manifest: miniaudio.manifest
+test: refuse an empty input, a count of bytes that is not whole frames, channels and rates out of range, a gain out of range, an output too small, an arena too small, and a mix of two different frame counts, with the error record
+test: resample a sine of 1 kHz from 44100 Hz to 48000 Hz and back, and check the frame counts, the frequency and a constant signal
+test: mix two known signals, and check the sum, the gain and the clipping at 32767 and -32768

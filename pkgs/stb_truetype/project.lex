@@ -3,7 +3,6 @@ let
   default_build = {
     source = here(),
     target = "stb_truetype",
-    defines = ["STBTT_STATIC"],
     heap = 4 MiB,
   },
   release_build = default_build with { heap = 8 MiB },

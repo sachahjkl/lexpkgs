@@ -1,3 +1,0 @@
-name: stb_truetype
-defines: STBTT_STATIC=1
-library: no

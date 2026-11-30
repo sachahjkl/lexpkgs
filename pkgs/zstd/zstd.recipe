@@ -1,10 +1,16 @@
-# Zstandard 1.5.7 on modus: single-threaded frame codec over a caller-lent arena.
+# Zstandard 1.5.7 on modus: frames with the checksum of their content, each
+# context over a heap of the arena that the caller lends. The configuration of
+# modus takes the place of lib/common/zstd_deps.h. The hash is the one that
+# Nixpkgs pins for this archive.
 recipe: zstd
 version: 1.5.7
 source: https://dev-www.libreoffice.org/src/zstd-1.5.7.tar.gz
 source_hash: sha256-6zPlH0mhXgI5UM14Jcp0pKK0Pbg1SCWsJPwbfuCeb6M=
 unpack: tar.gz
 root: zstd-1.5.7/lib
+runtime: thin_libc
+patch: patches/0001-read-no-cpuid-on-modus.patch
+force_include: zstd_conf.h
 compile: common/debug.c
 compile: common/entropy_common.c
 compile: common/error_private.c
@@ -30,14 +36,8 @@ compile: decompress/huf_decompress.c
 compile: decompress/zstd_ddict.c
 compile: decompress/zstd_decompress.c
 compile: decompress/zstd_decompress_block.c
+adapter: zstd_entry.c
 manifest: zstd.manifest
-define: ZSTD_DISABLE_ASM=1
-flag: --target=x86_64-unknown-none-elf
-flag: -std=gnu11
-flag: -O2
-flag: -ffreestanding
-flag: -nostdinc
-flag: -fPIC
-flag: -fvisibility=hidden
-flag: -fno-stack-protector
-flag: -fno-common
+test: compress and decompress empty, small, repetitive, text and random content at levels from -5 to 19, and compare the bytes
+test: decompress the frames of the zstd of the host, and give the zstd of the host frames that it decompresses
+test: refuse an empty frame, a damaged frame, a wrong checksum, a cut frame, a wrong magic number, an output too small, an arena too small and a level out of range, with the error record

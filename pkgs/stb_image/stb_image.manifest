@@ -1,35 +1,34 @@
 module: stb_image
-about: Zero-POSIX memory-buffer RGBA image decoder (STBI_NO_STDIO) operating strictly over caller-lent buffers.
+about: stb_image 2.30: PNG, BMP and TGA images read and decoded into RGBA8 pixels over an arena that the caller lends.
 library: no
 
-enum Image_Decode_Status u8
-  member ok = 0
-  member empty_input = 1
-  member unsupported_format = 2
-  member output_too_small = 3
-  member arena_exhausted = 4
-  member dimensions_out_of_range = 5
+record Error_Record size=56
+  field kind offset=0 type=i64
+  field unit offset=8 type=i64
+  field operation offset=16 type=i64
+  field argument offset=24 type=i64
+  field value offset=32 type=i64
+  field limit offset=40 type=i64
+  field found offset=48 type=i64
 
-record Image_Header size=16
+record Info size=16
   field width offset=0 type=u32
   field height offset=4 type=u32
   field channels offset=8 type=u32
-  field status offset=12 type=u32
+  field bits_per_channel offset=12 type=u32
 
-export image_probe_header
-  about: Read width, height, and channel count from encoded image bytes in memory without decoding pixels.
-  param encoded: integer
-  param encoded_bytes: integer
-  param header_out: integer
+export stb_image_info
+  about: Read the width, the height and the channels of the image in encoded without a decode, and append one Info row.
+  param encoded: bytes(read)
+  param info: table(Info, append)
   result: integer
+  error_record: Error_Record
 
-export image_decode_rgba
-  about: Decode encoded image bytes into caller-lent RGBA8 output bytes using a caller-lent scratch arena.
-  param encoded: integer
-  param encoded_bytes: integer
-  param output_rgba: integer
-  param output_capacity: integer
-  param scratch_arena: integer
-  param scratch_bytes: integer
-  param header_out: integer
+export stb_image_decode
+  about: Decode the image in encoded into RGBA8 pixels after the bytes of pixels, append one Info row, and give the count of pixel bytes.
+  param encoded: bytes(read)
+  param pixels: bytes(append)
+  param info: table(Info, append)
+  param arena: bytes(change)
   result: integer
+  error_record: Error_Record

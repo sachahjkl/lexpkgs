@@ -1,3 +1,0 @@
-name: zstd
-defines: ZSTD_DISABLE_ASM=1
-library: no

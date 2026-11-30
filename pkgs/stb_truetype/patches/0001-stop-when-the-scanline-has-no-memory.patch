@@ -1,0 +1,17 @@
+The second rasterizer of stb_truetype writes into its scanline without a
+check of STBTT_malloc. On modus, STBTT_malloc takes memory from the arena that
+the caller lends, so an arena too small gives a null scanline. With this
+change, the rasterizer then stops and writes no pixel; the glue sees the
+failed allocation and refuses the call with Full.
+
+--- a/stb_truetype.h
++++ b/stb_truetype.h
+@@ -3307,6 +3307,8 @@
+       scanline = (float *) STBTT_malloc((result->w*2+1) * sizeof(float), userdata);
+    else
+       scanline = scanline_data;
++   if (scanline == NULL)
++      return;
+ 
+    scanline2 = scanline + result->w;
+ 

@@ -1,0 +1,17 @@
+# stb_truetype 1.26 on modus: the metrics of a TrueType font and its glyphs as
+# 8-bit alpha bitmaps. The library is one header: the entry defines
+# STB_TRUETYPE_IMPLEMENTATION and includes it, so the recipe compiles no file
+# of the source. The four stb packages pin the same archive.
+recipe: stb_truetype
+version: 1.26
+source: https://github.com/nothings/stb/archive/f58f558c120e9b32c217290b80bad1a0729fbb2c.tar.gz
+source_hash: sha256-vhpdrZrDj0Lvir8AvX23dhAWYbd2A/gy/MC66EPYKEY=
+unpack: tar.gz
+root: stb-f58f558c120e9b32c217290b80bad1a0729fbb2c
+runtime: thin_libc
+patch: patches/0001-stop-when-the-scanline-has-no-memory.patch
+adapter: stb_truetype_entry.c
+manifest: stb_truetype.manifest
+test: read the metrics of DejaVu Sans and compare them with the head, hhea and maxp tables that the test reads itself
+test: draw glyphs of DejaVu Sans, compare their advance and side bearing with hmtx, and check their box and their ink
+test: refuse an empty font, a cut font, bytes that are not a font, a table outside the bytes, a codepoint that the font lacks, a pixel height out of range, an output too small and an arena too small, with the error record

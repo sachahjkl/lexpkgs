@@ -3,7 +3,6 @@ let
   default_build = {
     source = here(),
     target = "stb_image",
-    defines = ["STBI_NO_STDIO", "STBI_NO_LINEAR", "STBI_NO_HDR"],
     heap = 8 MiB,
   },
   release_build = default_build with { heap = 16 MiB },

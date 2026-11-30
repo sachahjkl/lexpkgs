@@ -4,11 +4,14 @@
 
 ## Core invariants
 
-- **Zero POSIX surface.** No source file under `pkgs/` includes POSIX headers (`unistd.h`, `fcntl.h`, `pthread.h`, `sys/*`, `stdio.h` file I/O) or calls host syscalls.
-- **Explicit memory budgets.** Every C adapter binds its allocator to a caller-lent arena buffer and refuses oversized allocations cleanly with a typed status enum.
-- **Reproducible Lex declarations.** Top-level `project.lex` and `pins.lex`, together with each package's `project.lex`, `pins.lex`, and `module.txt`, pin upstream versions, archive digests, and builder arguments with checked units.
+- **Zero POSIX surface.** No source file under `pkgs/` or `glue/` includes POSIX headers (`unistd.h`, `fcntl.h`, `pthread.h`, `sys/*`, `stdio.h` file I/O) or calls host syscalls. The build refuses an instruction that reaches the host.
+- **Real upstream code.** A C package compiles its upstream library from a pinned archive. An export does its job or gives a typed refusal; it never gives a success that did no work.
+- **The module contract of modus.** Each parameter has a type of the description (`bytes`, `table`, `record`, `enum`, `text`, `integer`); an address is never an integer. Each export that can fail gives the call outcome and its value in two words, and fills the error record of the caller.
+- **Explicit memory budgets.** The allocator of each upstream library takes its memory from an arena that the caller lends for the call.
+- **One pin.** The recipe of a package holds the version and the hash of its upstream source; the Lex declarations hold the license and the build values.
 - **Signed object-cache distribution.** Built modules publish bottom-up to `cache.modus.systems:5010` over QUIC with Ed25519 realisations verified by BLAKE3 hashes.
 
 ## File Index
 
 - [architecture.md](architecture.md) — Zero-POSIX module contracts, Lex recipe layout, program trees, refused alternatives, and `cache.modus.systems:5010` publication flow.
+- [c_packages.md](c_packages.md) — The form of a C package, its error form and parameter types, its build and its tests with real data, and the move of zstd, lua and sqlite out of modus.
