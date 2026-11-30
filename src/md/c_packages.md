@@ -111,13 +111,14 @@ The glue of these three programs lives in the modus repository today (`src/outsi
 What modus must change:
 
 1. **Remove** `src/outside/c_programs/zstd/`, `lua/`, `sqlite/` and `recipes/{zstd,lua,sqlite}.recipe`.
-2. **Read lexpkgs as a source**: a flake input `lexpkgs` with `flake = false`. The function `cProgramRecipe` reads `${lexpkgs}/pkgs/<name>/<name>.recipe` and its patches there, and keeps the variables `SQLITE_SOURCE`, `LUA_SOURCE` and `ZSTD_SOURCE`. A variable `LEXPKGS_SOURCE` names the catalog for the readers of the recipes.
+2. **Read lexpkgs as a source**: modus pins one revision of lexpkgs in its `pins.lex`, not as a flake input. Its reader of recipes reads `pkgs/<name>/<name>.recipe` and its patches there, and keeps the variables `SQLITE_SOURCE`, `LUA_SOURCE` and `ZSTD_SOURCE`. A variable `LEXPKGS_SOURCE` names the catalog for the readers of the recipes.
 3. **The tests of modus that read the recipes** (`c_world_recipes.odin`, `c_world_chibicc.odin`, the module `bootstrap_probe`) read them from `LEXPKGS_SOURCE`. They test the C compiler and the assembler of modus on real C, so they stay in modus.
 4. **`real_programs_test.odin` leaves modus.** Its build with the clang of the host and its runs of SQL, Lua and zstd are the tests of `tests/` in lexpkgs.
 5. **The thin libc stays in modus.** It is the C runtime of the platform, and the test programs of `c_programs` use it. A recipe names it with `runtime: thin_libc`.
 6. **New in modus**: the command `modustool c-module` (above), and the form `error_record: errors` of the manifest.
 
-- **Why `flake = false` for lexpkgs in modus.** lexpkgs takes modus as a flake input for its tool, its headers and its thin libc. With a flake input in each direction, each lock file holds the other one. As a plain source, modus pins one commit of lexpkgs, and no lock holds a cycle.
+- **Why modus pins lexpkgs as a plain source.** lexpkgs takes modus as a flake input for its tool, its headers and its thin libc. With a flake input in each direction, each lock file holds the other one. As a source pinned in `pins.lex`, modus pins one commit of lexpkgs, and no lock holds a cycle.
+- **The VFS of the test programs of modus.** The programs of `src/outside/c_programs/programs` of modus use a VFS without SQLite. modus keeps its own copy under another name; `pkgs/sqlite/sqlite_vfs.c` serves SQLite only.
 - **Which pin decides.** modus pins one revision of lexpkgs, and that revision pins its own revision of modus, which can lag. Only the pin of lexpkgs in modus decides what modus builds; the pin of modus in lexpkgs decides only the toolchain of the tests of lexpkgs.
 - **Why modus does not take the modules from lexpkgs.** The system build holds no C program (`src/md/features/c_compiler.md` of modus: "The C programs as modules of the system build" is a refused form). Only the tests of the C compiler of modus read the three programs, and they read sources, not modules.
 
