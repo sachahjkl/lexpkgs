@@ -23,7 +23,7 @@ project {
     zstd = recipe(catalog.modules.host, package_build("zstd", "pkgs/zstd", 8 MiB)),
     source = here(),
   },
-  console = {
+  development = {
     modules = [catalog.modules.host],
     stores = [store("lexpkgs", .Read, .Write)],
   },

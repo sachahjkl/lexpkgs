@@ -13,7 +13,7 @@ project {
     default = recipe(catalog.modules.host, release_build),
     source = here(),
   },
-  console = {
+  development = {
     modules = [catalog.modules.host],
     stores = [store("stb_truetype", .Read)],
   },

@@ -108,7 +108,7 @@ lex_declarations_refuse_wrong_files :: proc(t: ^testing.T) {
 	if !testing.expectf(t, catalog_problem == "", "the catalog generator of modus refused: %s", catalog_problem) {
 		return
 	}
-	good :: "let base = { source = here(), target = \"demo\" } in project { source = here(), outputs = { default = recipe(catalog.modules.host, base) }, console = { modules = [catalog.modules.host], stores = [store(\"demo\", .Read)] } }"
+	good :: "let base = { source = here(), target = \"demo\" } in project { source = here(), outputs = { default = recipe(catalog.modules.host, base) }, development = { modules = [catalog.modules.host], stores = [store(\"demo\", .Read)] } }"
 	empty_pins := transmute([]u8)string("{}")
 	testing.expect_value(t, lex_project_problem(good, empty_pins, "demo", catalog, {"default"}), "")
 	Case :: struct {
@@ -116,10 +116,11 @@ lex_declarations_refuse_wrong_files :: proc(t: ^testing.T) {
 	}
 	cases := [?]Case {
 		{"with adds a field", "let base = { source = here() } in project { source = here(), outputs = { default = recipe(catalog.modules.host, base with { target = \"demo\" }) } }", "{}"},
-		{"a store right in lower case", "project { source = here(), outputs = { default = recipe(catalog.modules.host, { source = here() }) }, console = { modules = [catalog.modules.host], stores = [store(\"demo\", .read)] } }", "{}"},
+		{"a store right in lower case", "project { source = here(), outputs = { default = recipe(catalog.modules.host, { source = here() }) }, development = { modules = [catalog.modules.host], stores = [store(\"demo\", .read)] } }", "{}"},
 		{"a pins file that is not pins", good, "{ license = \"MIT\" }"},
 		{"a name that the catalog does not have", "project { source = here(), outputs = { default = recipe(catalog.modules.nothing, { source = here() }) } }", "{}"},
 		{"no project", "{ source = here() }", "{}"},
+		{"the field console, which modus renamed development", "project { source = here(), outputs = { default = recipe(catalog.modules.host, { source = here() }) }, console = { modules = [catalog.modules.host], stores = [store(\"demo\", .Read)] } }", "{}"},
 	}
 	for item in cases {
 		problem := lex_project_problem(item.project, transmute([]u8)item.pins, "demo", catalog, {"default"})
