@@ -83,8 +83,12 @@ static inline void glue_append_count(Glue_Place *place, Glue_Place checked, uint
   place->count = count < checked.count ? UINT64_MAX : count;
 }
 
-// A place whose address is 0 with a count or a capacity names no memory.
+// A place whose address is 0 with a count or a capacity names no memory, and
+// a place that holds more rows than its room is damaged: an entry checks it
+// here, in its own process, and does not count on the host that isolates it.
 static inline int glue_place_valid(Glue_Place place) {
+  if (place.count > place.capacity)
+    return 0;
   return place.address != 0 || (place.count == 0 && place.capacity == 0);
 }
 
