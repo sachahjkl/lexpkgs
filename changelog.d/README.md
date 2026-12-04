@@ -15,4 +15,4 @@ type: Added
 - Line 1 must be `type: <type>`, where `<type>` is `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, or `Security`.
 - Line 2 must be empty.
 - Line 3 starts the single entry paragraph with a bold summary, describing the user-visible effect rather than code mechanics.
-- Run `odin run tools/lexpkgs -- check` to validate every fragment.
+- Run `lexpkgs check` to validate every fragment.

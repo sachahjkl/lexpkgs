@@ -32,9 +32,68 @@
         "type": "github"
       }
     },
+    "flake-compat_3": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1767039857,
+        "narHash": "sha256-vNpUSpF5Nuw8xvDLj2KCwwksIbjua2LZCqhV1LNRDns=",
+        "owner": "NixOS",
+        "repo": "flake-compat",
+        "rev": "5edf11c44bc78a0d334f6334cdaf7d60d732daab",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "flake-compat",
+        "type": "github"
+      }
+    },
+    "formula": {
+      "inputs": {
+        "git-hooks": "git-hooks",
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796386423,
+        "narHash": "sha256-/PkISPy3/D7OfEBDJY0W9O/1Uj5Bxh+tHN8MAsc5IP8=",
+        "owner": "sachahjkl",
+        "repo": "formula",
+        "rev": "4a6e0dca3e26d2bb8a2eec57680bcf816e7e87a8",
+        "type": "github"
+      },
+      "original": {
+        "owner": "sachahjkl",
+        "ref": "v0.4.3",
+        "repo": "formula",
+        "type": "github"
+      }
+    },
     "git-hooks": {
       "inputs": {
         "flake-compat": "flake-compat",
+        "nixpkgs": [
+          "formula",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1795742716,
+        "narHash": "sha256-ddfB/7u6gJk6VjxNOZit/MZssPhnFzC8BI5lfp6TuIk=",
+        "rev": "26f3f17f0d64137a569aa30ad953a59ab6662be2",
+        "revCount": 1273,
+        "type": "tarball",
+        "url": "https://api.flakehub.com/f/pinned/cachix/git-hooks.nix/0.1.1273%2Brev-26f3f17f0d64137a569aa30ad953a59ab6662be2/01a21b81-b57b-7d31-80a1-663db95c747e/source.tar.gz"
+      },
+      "original": {
+        "type": "tarball",
+        "url": "https://flakehub.com/f/cachix/git-hooks.nix/0.1"
+      }
+    },
+    "git-hooks_2": {
+      "inputs": {
+        "flake-compat": "flake-compat_2",
         "nixpkgs": [
           "nixpkgs"
         ]
@@ -52,9 +111,9 @@
         "url": "https://flakehub.com/f/cachix/git-hooks.nix/0.1"
       }
     },
-    "git-hooks_2": {
+    "git-hooks_3": {
       "inputs": {
-        "flake-compat": "flake-compat_2",
+        "flake-compat": "flake-compat_3",
         "nixpkgs": [
           "modus",
           "nixpkgs"
@@ -75,15 +134,15 @@
     },
     "modus": {
       "inputs": {
-        "git-hooks": "git-hooks_2",
+        "git-hooks": "git-hooks_3",
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1796068879,
-        "narHash": "sha256-cjMO2vRMIYMa5JJQgurKEmkt9D//l4Qp1rItuUvDoIE=",
+        "lastModified": 1796379146,
+        "narHash": "sha256-nZcg3uXEyr4UqDKsdPzMLAAEjckCkroM7VdS2uUe8YQ=",
         "owner": "sachahjkl",
         "repo": "modus",
-        "rev": "3201f6f7ab15bd9cd6ae66df94b75a9af05a3476",
+        "rev": "bfcc551b83146ba6cbd5034ccee3dffe1fd13114",
         "type": "github"
       },
       "original": {
@@ -122,7 +181,8 @@
     },
     "root": {
       "inputs": {
-        "git-hooks": "git-hooks",
+        "formula": "formula",
+        "git-hooks": "git-hooks_2",
         "modus": "modus",
         "nixpkgs": "nixpkgs_2"
       }

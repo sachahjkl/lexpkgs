@@ -1,0 +1,28 @@
+#+build ignore
+// Builds the standalone pure-Formula `lexpkgs` catalog tool into `--out`:
+// static Linux x86-64 ELF64 binary (`lexpkgs`) by default, or native Windows
+// x86-64 PE32+ executable (`lexpkgs.exe`) when targeting Windows.
+module build
+
+import "base:compiler"
+import "base:target"
+import "formula:elf"
+import "formula:pe"
+import "formula:windows"
+
+#run build()
+
+build :: proc() {
+	workspace := compiler.workspace_create()
+	assert(compiler.workspace_compile(workspace, "main.fm"))
+	when target.OS == .Windows {
+		kernel32_names := windows.KERNEL32_PROCEDURES
+		imports := [1]pe.Import_Library{{
+			library_name = "kernel32.dll",
+			procedures   = kernel32_names[:],
+		}}
+		assert(pe.write_windows(workspace, "main", pe.SUBSYSTEM_WINDOWS_CUI, imports[:], nil, "lexpkgs.exe"))
+	} else {
+		assert(elf.write(workspace, "main", "lexpkgs"))
+	}
+}

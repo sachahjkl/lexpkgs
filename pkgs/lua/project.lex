@@ -9,14 +9,15 @@ let
   },
   release_build = default_build with { heap = 16 MiB },
 in
-project {
+lexicon {
+  about = "Runs sandboxed Lua scripts over a caller-lent arena.",
+  license = "MIT",
   source = here(),
   outputs = {
-    default = recipe(catalog.modules.host, release_build),
-    source = here(),
+    default = described(recipe(modus.catalog.modules.host, release_build), { about = "Builds the sandboxed Lua module." }),
   },
   development = {
-    modules = [catalog.modules.host],
+    modules = [modus.catalog.modules.host],
     stores = [store("lua", .Read)],
   },
 }

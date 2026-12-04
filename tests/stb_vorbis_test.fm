@@ -1,0 +1,322 @@
+// The test of the module of stb_vorbis: the edges and the refusals first,
+// then a sound of the freedesktop sound theme, compared with its
+// identification header and with the decode of libvorbis.
+module lexpkgs_tests
+
+import "formula:format"
+import "formula:memory"
+import "formula:os"
+import "formula:testing"
+import harness "harness.fm"
+import "modus:contract/call_outcome"
+import "modus:contract/errors"
+import module "modus:contract/module"
+
+// The codes of stb_vorbis that the test reads: the values of enum
+// STBVorbisError of stb_vorbis.c.
+Stb_Vorbis_Error :: enum i64 {
+	Out_Of_Memory           = 3,
+	Unexpected_End          = 10,
+	Missing_Capture_Pattern = 30,
+	Invalid_First_Page      = 34,
+}
+
+Stb_Vorbis_Stream_Info :: struct {
+	channels:     u32,
+	sample_rate:  u32,
+	frames:       u64,
+	frames_known: u8,
+	reserved:     [7]u8,
+}
+#assert(size_of(Stb_Vorbis_Stream_Info) == 24)
+
+Stb_Vorbis_Exports :: struct {
+	read_info: rawptr,
+	decode:    rawptr,
+}
+
+stb_vorbis_exports :: proc(loaded: harness.Loaded_Module) -> Stb_Vorbis_Exports {
+	return Stb_Vorbis_Exports{
+		read_info = harness.export_of(loaded, "stb_vorbis_read_info"),
+		decode    = harness.export_of(loaded, "stb_vorbis_decode"),
+	}
+}
+
+stb_vorbis_call_read_info :: proc(exports: Stb_Vorbis_Exports, stream, info, arena: ^module.Table_Place, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.read_info, harness.ptr_arg(stream), harness.ptr_arg(info), harness.ptr_arg(arena), harness.ptr_arg(error))
+}
+
+stb_vorbis_call_decode :: proc(exports: Stb_Vorbis_Exports, stream, samples, info, arena: ^module.Table_Place, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.decode, harness.ptr_arg(stream), harness.ptr_arg(samples), harness.ptr_arg(info), harness.ptr_arg(arena), harness.ptr_arg(error))
+}
+
+// Plan value: an arena for the decoder of a stream of the sound theme.
+STB_VORBIS_TEST_ARENA_BYTES :: 4 << 20
+// Plan value: max per-sample and mean difference from libvorbis.
+STB_VORBIS_TEST_SAMPLE_DIFFERENCE_LIMIT :: 2
+STB_VORBIS_TEST_MEAN_DIFFERENCE_LIMIT :: 0.01
+
+stb_vorbis_test_sound :: proc(t: ^testing.T, arena: ^memory.Arena) -> (stream: []u8, reference: []u8, ok: bool) {
+	sound_path, s_has := os.environment_get(arena, "LEXPKGS_TEST_SOUND")
+	samples_path, r_has := os.environment_get(arena, "LEXPKGS_TEST_SOUND_SAMPLES")
+	if !harness.expect_msg(t, s_has && r_has && len(sound_path) > 0 && len(samples_path) > 0, "the environment names no LEXPKGS_TEST_SOUND: enter the shell of the flake") {
+		return nil, nil, false
+	}
+	s_ok, r_ok: bool
+	stream, s_ok = os.read_entire_file(arena, sound_path)
+	reference, r_ok = os.read_entire_file(arena, samples_path)
+	ok = harness.expect_msg(t, s_ok && r_ok, "cannot read the test sound files")
+	return
+}
+
+stb_vorbis_read :: proc(exports: Stb_Vorbis_Exports, stream: []u8, vorbis_arena: []u8) -> (info: Stb_Vorbis_Stream_Info, answer: harness.Answer, error: errors.Error_Record) {
+	rows: [1]Stb_Vorbis_Stream_Info
+	stream_place := harness.place_read(stream)
+	info_place := harness.place_of_records(rows[:])
+	arena_place := harness.place_read(vorbis_arena)
+	answer = stb_vorbis_call_read_info(exports, &stream_place, &info_place, &arena_place, &error)
+	info = rows[0]
+	return
+}
+
+stb_vorbis_decode_bytes :: proc(
+	mem_arena: ^memory.Arena,
+	exports: Stb_Vorbis_Exports,
+	stream: []u8,
+	capacity: int,
+	vorbis_arena: []u8,
+) -> (samples: []u8, info: Stb_Vorbis_Stream_Info, answer: harness.Answer, error: errors.Error_Record) {
+	buf, _ := memory.arena_allocate_bytes(mem_arena, capacity, 8)
+	samples = buf
+	rows: [1]Stb_Vorbis_Stream_Info
+	stream_place := harness.place_read(stream)
+	samples_place := harness.place_append(samples)
+	info_place := harness.place_of_records(rows[:])
+	arena_place := harness.place_read(vorbis_arena)
+	answer = stb_vorbis_call_decode(exports, &stream_place, &samples_place, &info_place, &arena_place, &error)
+	samples = samples[:samples_place.count]
+	info = rows[0]
+	return
+}
+
+// The CRC of an Ogg page (RFC 3533, section 6).
+stb_vorbis_ogg_crc :: proc "contextless" (page: []u8) -> u32 {
+	crc: u32 = 0
+	for b in page {
+		crc ~= u32(b) << 24
+		for _ in 0 ..< 8 {
+			crc = (crc << 1) ~ (u32(0x04c11db7) if (crc & 0x8000_0000) != 0 else u32(0))
+		}
+	}
+	return crc
+}
+
+stb_vorbis_opus_page :: proc(arena: ^memory.Arena) -> []u8 {
+	head := [19]u8{'O', 'p', 'u', 's', 'H', 'e', 'a', 'd', 1, 2, 0x38, 0x01, 0x80, 0xbb, 0, 0, 0, 0, 0}
+	page, _ := memory.arena_allocate_bytes(arena, 27 + 1 + len(head), 8)
+	_ = memory.bytes_copy(page[:4], transmute([]u8)string("OggS"))
+	page[5] = 0x02
+	harness.le_write_u32(page, 14, 0x6d6f_6475)
+	page[26] = 1
+	page[27] = u8(len(head))
+	_ = memory.bytes_copy(page[28:], head[:])
+	harness.le_write_u32(page, 22, stb_vorbis_ogg_crc(page))
+	return page
+}
+
+stb_vorbis_builds_freestanding :: proc(t: ^testing.T) {
+	harness.expect_freestanding(t, .Stb_Vorbis)
+}
+
+stb_vorbis_refuses_bad_arguments :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Stb_Vorbis)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(16 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate stb_vorbis work arena") do return
+	defer harness.free_arena(work_backing)
+
+	stream, reference, sound_ok := stb_vorbis_test_sound(t, &work_arena)
+	if !sound_ok do return
+
+	vorbis_arena, a_ok := os.memory_allocate(STB_VORBIS_TEST_ARENA_BYTES)
+	if !harness.expect_msg(t, a_ok, "allocate stb_vorbis arena") do return
+	defer _ = os.memory_free(vorbis_arena)
+
+	exports := stb_vorbis_exports(loaded)
+	read_info := harness.export_number(loaded, "stb_vorbis_read_info")
+	decode := harness.export_number(loaded, "stb_vorbis_decode")
+
+	_, answer, error := stb_vorbis_read(exports, stream[:0], vorbis_arena)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Empty, 1, read_info)
+	_, _, answer, error = stb_vorbis_decode_bytes(&work_arena, exports, stream[:0], 64, vorbis_arena)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Empty, 1, decode)
+
+	_, answer, error = stb_vorbis_read(exports, stream[:100], vorbis_arena)
+	_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 1, read_info)
+	_ = harness.expect_val(t, error.found, i64(Stb_Vorbis_Error.Unexpected_End))
+
+	cut := stream[:len(stream) - 1000]
+	_, answer, error = stb_vorbis_read(exports, cut, vorbis_arena)
+	_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 1, read_info)
+	_ = harness.expect_val(t, error.found, i64(Stb_Vorbis_Error.Unexpected_End))
+	samples, _, cut_answer, cut_error := stb_vorbis_decode_bytes(&work_arena, exports, cut, len(reference), vorbis_arena)
+	_ = harness.expect_refusal(t, cut_answer, cut_error, .Data_Damaged, .Damaged, 1, decode)
+	_ = harness.expect_val(t, cut_error.found, i64(Stb_Vorbis_Error.Unexpected_End))
+	_ = harness.expect_val(t, len(samples), 0)
+
+	text := transmute([]u8)string("modus reads Ogg Vorbis streams, and this text is not one of them.")
+	_, answer, error = stb_vorbis_read(exports, text, vorbis_arena)
+	_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 1, read_info)
+	_ = harness.expect_val(t, error.found, i64(Stb_Vorbis_Error.Missing_Capture_Pattern))
+
+	_, answer, error = stb_vorbis_read(exports, stb_vorbis_opus_page(&work_arena), vorbis_arena)
+	_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 1, read_info)
+	_ = harness.expect_val(t, error.found, i64(Stb_Vorbis_Error.Invalid_First_Page))
+
+	samples, _, answer, error = stb_vorbis_decode_bytes(&work_arena, exports, stream, len(reference) - 2, vorbis_arena)
+	_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Too_Small, 2, decode)
+	_ = harness.expect_val(t, error.value, i64(len(reference) - 2))
+	_ = harness.expect_val(t, error.limit, i64(len(reference)))
+	_ = harness.expect_val(t, len(samples), 0)
+
+	_, answer, error = stb_vorbis_read(exports, stream, vorbis_arena[:0])
+	_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Full, 3, read_info)
+	_, answer, error = stb_vorbis_read(exports, stream, vorbis_arena[:4096])
+	_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Full, 3, read_info)
+	_ = harness.expect_val(t, error.value, i64(4096))
+	_ = harness.expect_val(t, error.found, i64(Stb_Vorbis_Error.Out_Of_Memory))
+	_, _, answer, error = stb_vorbis_decode_bytes(&work_arena, exports, stream, len(reference), vorbis_arena[:4096])
+	_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Full, 4, decode)
+	_ = harness.expect_val(t, error.found, i64(Stb_Vorbis_Error.Out_Of_Memory))
+
+	stream_place := harness.place_read(stream)
+	no_memory := module.Table_Place{address = 0, count = 0, capacity = 16}
+	rows: [1]Stb_Vorbis_Stream_Info
+	info_place := harness.place_of_records(rows[:])
+	arena_place := harness.place_read(vorbis_arena)
+	answer = stb_vorbis_call_decode(exports, &stream_place, &no_memory, &info_place, &arena_place, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Address, 2, decode)
+}
+
+stb_vorbis_smallest_arena_decodes :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Stb_Vorbis)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(16 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate stb_vorbis work arena") do return
+	defer harness.free_arena(work_backing)
+
+	stream, reference, sound_ok := stb_vorbis_test_sound(t, &work_arena)
+	if !sound_ok do return
+
+	vorbis_arena, a_ok := os.memory_allocate(STB_VORBIS_TEST_ARENA_BYTES)
+	if !harness.expect_msg(t, a_ok, "allocate stb_vorbis arena") do return
+	defer _ = os.memory_free(vorbis_arena)
+
+	exports := stb_vorbis_exports(loaded)
+	low := 0
+	high := len(vorbis_arena)
+	for low + 1 < high {
+		middle := (low + high) / 2
+		_, answer, error := stb_vorbis_read(exports, stream, vorbis_arena[:middle])
+		if answer.outcome == .Succeeded {
+			high = middle
+		} else {
+			_ = harness.expect_val(t, errors.Kind(error.kind), errors.Kind.Full)
+			low = middle
+		}
+	}
+	v := [1]format.Value{format.value(high)}
+	harness.print_line(harness.fmt_text(&work_arena, "stb_vorbis: the smallest arena of the sound is {} bytes", v[:]))
+
+	_, info, answer, _ := stb_vorbis_decode_bytes(&work_arena, exports, stream, len(reference), vorbis_arena[:high])
+	_ = harness.expect_msg(t, answer.outcome == .Succeeded && answer.value == i64(len(reference)), "decode in smallest arena")
+	_ = harness.expect_val(t, info.frames, u64(len(reference)) / u64(2 * info.channels))
+	_, _, answer, error := stb_vorbis_decode_bytes(&work_arena, exports, stream, len(reference), vorbis_arena[:high - 1])
+	_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Full, 4, harness.export_number(loaded, "stb_vorbis_decode"))
+}
+
+stb_vorbis_decodes_a_real_sound :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Stb_Vorbis)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(16 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate stb_vorbis work arena") do return
+	defer harness.free_arena(work_backing)
+
+	stream, reference, sound_ok := stb_vorbis_test_sound(t, &work_arena)
+	if !sound_ok do return
+
+	vorbis_arena, a_ok := os.memory_allocate(STB_VORBIS_TEST_ARENA_BYTES)
+	if !harness.expect_msg(t, a_ok, "allocate stb_vorbis arena") do return
+	defer _ = os.memory_free(vorbis_arena)
+
+	exports := stb_vorbis_exports(loaded)
+
+	if !harness.expect_msg(t, len(stream) > 58 && string(stream[:4]) == "OggS", "the sound begins with an Ogg page") do return
+	packet := stream[27 + int(stream[26]):]
+	if !harness.expect_msg(t, packet[0] == 1 && string(packet[1:7]) == "vorbis", "the first packet is a Vorbis identification header") do return
+	header_channels := u32(packet[11])
+	header_rate := harness.le_read_u32(packet, 12)
+
+	info, answer, _ := stb_vorbis_read(exports, stream, vorbis_arena)
+	if !harness.expect_msg(t, answer.outcome == .Succeeded && answer.value == 1, "read_info succeeded") do return
+	reference_frames := u64(len(reference)) / u64(2 * header_channels)
+	_ = harness.expect_val(t, info.channels, header_channels)
+	_ = harness.expect_val(t, info.sample_rate, header_rate)
+	_ = harness.expect_val(t, info.frames_known, u8(1))
+	_ = harness.expect_val(t, info.frames, reference_frames)
+
+	prefix :: 6
+	output, _ := memory.arena_allocate_bytes(&work_arena, prefix + len(reference), 8)
+	stream_place := harness.place_read(stream)
+	samples_place := module.Table_Place{address = u64(uintptr(raw_data(output))), count = prefix, capacity = u64(len(output))}
+	rows: [1]Stb_Vorbis_Stream_Info
+	info_place := harness.place_of_records(rows[:])
+	arena_place := harness.place_read(vorbis_arena)
+	error: errors.Error_Record
+	answer = stb_vorbis_call_decode(exports, &stream_place, &samples_place, &info_place, &arena_place, &error)
+	if !harness.expect_msg(t, answer.outcome == .Succeeded && answer.value == i64(len(reference)), "decode succeeded") do return
+	_ = harness.expect_val(t, samples_place.count, u64(len(output)))
+	_ = harness.expect_val(t, info_place.count, u64(1))
+	_ = harness.expect_val(t, rows[0].channels, header_channels)
+	_ = harness.expect_val(t, rows[0].sample_rate, header_rate)
+	_ = harness.expect_val(t, rows[0].frames, reference_frames)
+	_ = harness.expect_val(t, rows[0].frames_known, u8(1))
+
+	samples := output[prefix:]
+	largest := 0
+	total := 0
+	for index := 0; index + 1 < len(reference); index += 2 {
+		ours := int(harness.le_read_i16(samples, index))
+		theirs := int(harness.le_read_i16(reference, index))
+		diff := ours - theirs
+		if diff < 0 do diff = -diff
+		if diff > largest do largest = diff
+		total += diff
+	}
+	mean := f64(total) / f64(len(reference) / 2)
+	v := [4]format.Value{format.value(reference_frames), format.value(header_channels), format.value(header_rate), format.value(largest)}
+	harness.print_line(harness.fmt_text(&work_arena, "stb_vorbis: {} frames of {} channels at {} Hz; largest difference {}", v[:]))
+	_ = harness.expect_msg(t, largest <= STB_VORBIS_TEST_SAMPLE_DIFFERENCE_LIMIT, "largest sample difference within bound")
+	_ = harness.expect_msg(t, mean <= STB_VORBIS_TEST_MEAN_DIFFERENCE_LIMIT, "mean sample difference within bound")
+
+	no_rows := module.Table_Place{address = u64(uintptr(raw_data(rows[:]))), count = 0, capacity = 0}
+	samples_place = harness.place_append(output)
+	answer = stb_vorbis_call_decode(exports, &stream_place, &samples_place, &no_rows, &arena_place, &error)
+	_ = harness.expect_val(t, answer.outcome, call_outcome.Call_Outcome.Succeeded)
+	_ = harness.expect_val(t, no_rows.count, u64(1))
+}
+
+// Fast Ogg CRC helper unit test runnable under `formula test tests/`.
+// run: run_stb_vorbis_unit_tests() == 0
+run_stb_vorbis_unit_tests :: proc() -> int {
+	backing: [256]u8
+	a := memory.arena_make(backing[:])
+	page := stb_vorbis_opus_page(&a)
+	return 0 if len(page) == 47 && string(page[:4]) == "OggS" else 1
+}

@@ -1,0 +1,406 @@
+// The test of the module of stb_truetype: the refusals first, then DejaVu Sans,
+// whose head, hhea, maxp, hmtx, loca and glyf tables the test reads itself
+// with its own small parser.
+module lexpkgs_tests
+
+import "formula:math"
+import "formula:memory"
+import "formula:os"
+import "formula:testing"
+import harness "harness.fm"
+import "modus:contract/call_outcome"
+import "modus:contract/errors"
+import module "modus:contract/module"
+
+Stb_Truetype_Metrics :: struct {
+	ascent:       i64,
+	descent:      i64,
+	line_gap:     i64,
+	units_per_em: i64,
+	glyph_count:  i64,
+}
+#assert(size_of(Stb_Truetype_Metrics) == 40)
+
+Stb_Truetype_Glyph :: struct {
+	width:             i64,
+	height:            i64,
+	x_offset:          i64,
+	y_offset:          i64,
+	advance_width:     i64,
+	left_side_bearing: i64,
+	glyph_index:       i64,
+}
+#assert(size_of(Stb_Truetype_Glyph) == 56)
+
+Stb_Truetype_Fault :: enum i64 {
+	Font_Too_Short    = 1,
+	Tag_Unknown       = 2,
+	Directory_Outside = 3,
+	Table_Outside     = 4,
+	Hhea_Damaged      = 7,
+	Glyph_Damaged     = 14,
+}
+
+STB_TRUETYPE_TEST_PIXEL_HEIGHT_LIMIT :: 1024
+STB_TRUETYPE_TEST_ARENA_BYTES :: 1 << 20
+STB_TRUETYPE_TEST_BITMAP_BYTES :: 1 << 20
+
+Stb_Truetype_Exports :: struct {
+	read_metrics: rawptr,
+	rasterize:    rawptr,
+}
+
+stb_truetype_exports :: proc(loaded: harness.Loaded_Module) -> Stb_Truetype_Exports {
+	return Stb_Truetype_Exports{
+		read_metrics = harness.export_of(loaded, "stb_truetype_read_metrics"),
+		rasterize    = harness.export_of(loaded, "stb_truetype_rasterize"),
+	}
+}
+
+stb_truetype_call_read_metrics :: proc(exports: Stb_Truetype_Exports, font, metrics: ^module.Table_Place, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.read_metrics, harness.ptr_arg(font), harness.ptr_arg(metrics), harness.ptr_arg(error))
+}
+
+stb_truetype_call_rasterize :: proc(exports: Stb_Truetype_Exports, font: ^module.Table_Place, codepoint, pixel_height: i64, bitmap, glyph, arena: ^module.Table_Place, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.rasterize, harness.ptr_arg(font), u64(codepoint), u64(pixel_height), harness.ptr_arg(bitmap), harness.ptr_arg(glyph), harness.ptr_arg(arena), harness.ptr_arg(error))
+}
+
+stb_truetype_test_font :: proc(t: ^testing.T, arena: ^memory.Arena) -> (font: []u8, ok: bool) {
+	path, has_env := os.environment_get(arena, "LEXPKGS_TEST_FONT")
+	if !harness.expect_msg(t, has_env && len(path) > 0, "the environment names no LEXPKGS_TEST_FONT: enter the shell of the flake") {
+		return nil, false
+	}
+	data, read_ok := os.read_entire_file(arena, path)
+	if !harness.expect_msg(t, read_ok, harness.concat(arena, []string{"cannot read ", path})) {
+		return nil, false
+	}
+	return data, true
+}
+
+stb_truetype_test_u16 :: proc "contextless" (bytes: []u8, at: int) -> int {
+	return (int(bytes[at]) << 8) | int(bytes[at + 1])
+}
+
+stb_truetype_test_i16 :: proc "contextless" (bytes: []u8, at: int) -> int {
+	return int(transmute(i16)u16(stb_truetype_test_u16(bytes, at)))
+}
+
+stb_truetype_test_u32 :: proc "contextless" (bytes: []u8, at: int) -> int {
+	return (stb_truetype_test_u16(bytes, at) << 16) | stb_truetype_test_u16(bytes, at + 2)
+}
+
+stb_truetype_test_put_u16 :: proc "contextless" (bytes: []u8, at: int, value: int) {
+	bytes[at] = u8((value >> 8) & 0xFF)
+	bytes[at + 1] = u8(value & 0xFF)
+}
+
+stb_truetype_test_put_u32 :: proc "contextless" (bytes: []u8, at: int, value: int) {
+	stb_truetype_test_put_u16(bytes, at, (value >> 16) & 0xFFFF)
+	stb_truetype_test_put_u16(bytes, at + 2, value & 0xFFFF)
+}
+
+stb_truetype_test_table :: proc "contextless" (font: []u8, tag: string) -> (offset: int, entry: int) {
+	count := stb_truetype_test_u16(font, 4)
+	for index in 0 ..< count {
+		entry = 12 + 16 * index
+		if string(font[entry : entry + 4]) == tag {
+			return stb_truetype_test_u32(font, entry + 8), entry
+		}
+	}
+	return -1, -1
+}
+
+stb_truetype_test_horizontal_metrics :: proc "contextless" (font: []u8, glyph: int) -> (advance: int, bearing: int) {
+	hhea, _ := stb_truetype_test_table(font, "hhea")
+	hmtx, _ := stb_truetype_test_table(font, "hmtx")
+	long_count := stb_truetype_test_u16(font, hhea + 34)
+	if glyph < long_count {
+		return stb_truetype_test_u16(font, hmtx + 4 * glyph), stb_truetype_test_i16(font, hmtx + 4 * glyph + 2)
+	}
+	return stb_truetype_test_u16(font, hmtx + 4 * (long_count - 1)), stb_truetype_test_i16(font, hmtx + 4 * long_count + 2 * (glyph - long_count))
+}
+
+stb_truetype_test_glyph_box :: proc "contextless" (font: []u8, glyph: int) -> (loca_entry: int, long_offsets: bool, x_min: int, y_min: int, x_max: int, y_max: int) {
+	head, _ := stb_truetype_test_table(font, "head")
+	loca, _ := stb_truetype_test_table(font, "loca")
+	glyf, _ := stb_truetype_test_table(font, "glyf")
+	long_offsets = stb_truetype_test_u16(font, head + 50) == 1
+	start := 0
+	if long_offsets {
+		loca_entry = loca + 4 * glyph
+		start = stb_truetype_test_u32(font, loca_entry)
+	} else {
+		loca_entry = loca + 2 * glyph
+		start = 2 * stb_truetype_test_u16(font, loca_entry)
+	}
+	at := glyf + start
+	return loca_entry, long_offsets, stb_truetype_test_i16(font, at + 2), stb_truetype_test_i16(font, at + 4), stb_truetype_test_i16(font, at + 6), stb_truetype_test_i16(font, at + 8)
+}
+
+Stb_Truetype_Drawn :: struct {
+	answer: harness.Answer,
+	error:  errors.Error_Record,
+	glyph:  Stb_Truetype_Glyph,
+	bitmap: []u8,
+	rows:   u64,
+}
+
+stb_truetype_draw :: proc(
+	mem_arena: ^memory.Arena,
+	exports: Stb_Truetype_Exports,
+	font: []u8,
+	codepoint: i64,
+	pixel_height: i64,
+	bitmap_bytes: int,
+	glyph_rows: int,
+	tt_arena: []u8,
+) -> (drawn: Stb_Truetype_Drawn) {
+	bitmap, _ := memory.arena_allocate_bytes(mem_arena, bitmap_bytes, 8)
+	glyphs: [1]Stb_Truetype_Glyph
+	font_place := harness.place_read(font)
+	bitmap_place := harness.place_append(bitmap)
+	glyph_place := harness.place_of_records(glyphs[:glyph_rows])
+	arena_place := harness.place_read(tt_arena)
+	drawn.answer = stb_truetype_call_rasterize(exports, &font_place, codepoint, pixel_height, &bitmap_place, &glyph_place, &arena_place, &drawn.error)
+	drawn.bitmap = bitmap[:bitmap_place.count]
+	drawn.rows = glyph_place.count
+	drawn.glyph = glyphs[0]
+	return
+}
+
+stb_truetype_ink :: proc "contextless" (bitmap: []u8) -> (inked: int, full: int) {
+	for value in bitmap {
+		if value != 0 do inked += 1
+		if value == 255 do full += 1
+	}
+	return
+}
+
+stb_truetype_builds_freestanding :: proc(t: ^testing.T) {
+	harness.expect_freestanding(t, .Stb_Truetype)
+}
+
+stb_truetype_refuses_bad_arguments :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Stb_Truetype)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(16 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate stb_truetype work arena") do return
+	defer harness.free_arena(work_backing)
+
+	font, font_ok := stb_truetype_test_font(t, &work_arena)
+	if !font_ok do return
+
+	tt_arena, a_ok := os.memory_allocate(STB_TRUETYPE_TEST_ARENA_BYTES)
+	if !harness.expect_msg(t, a_ok, "allocate stb_truetype arena") do return
+	defer _ = os.memory_free(tt_arena)
+
+	exports := stb_truetype_exports(loaded)
+	read_metrics := harness.export_number(loaded, "stb_truetype_read_metrics")
+	rasterize := harness.export_number(loaded, "stb_truetype_rasterize")
+
+	metrics_of :: proc(exports: Stb_Truetype_Exports, font: []u8) -> (answer: harness.Answer, error: errors.Error_Record, rows: u64) {
+		metrics: [1]Stb_Truetype_Metrics
+		font_place := harness.place_read(font)
+		metrics_place := harness.place_of_records(metrics[:])
+		answer = stb_truetype_call_read_metrics(exports, &font_place, &metrics_place, &error)
+		return answer, error, metrics_place.count
+	}
+
+	answer, error, rows := metrics_of(exports, font[:0])
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Empty, 1, read_metrics)
+	drawn := stb_truetype_draw(&work_arena, exports, font[:0], i64('M'), 32, 4096, 1, tt_arena)
+	_ = harness.expect_refusal(t, drawn.answer, drawn.error, .Argument_Refused, .Empty, 1, rasterize)
+
+	text := transmute([]u8)string("this text is no font, but it has more than twelve bytes")
+	answer, error, rows = metrics_of(exports, text)
+	_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 1, read_metrics)
+	_ = harness.expect_val(t, error.found, i64(Stb_Truetype_Fault.Tag_Unknown))
+	answer, error, rows = metrics_of(exports, font[:8])
+	_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 1, read_metrics)
+	_ = harness.expect_val(t, error.found, i64(Stb_Truetype_Fault.Font_Too_Short))
+	_ = harness.expect_val(t, rows, u64(0))
+
+	answer, error, rows = metrics_of(exports, font[:4096])
+	_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 1, read_metrics)
+	_ = harness.expect_val(t, error.found, i64(Stb_Truetype_Fault.Table_Outside))
+	drawn = stb_truetype_draw(&work_arena, exports, font[:4096], i64('M'), 32, 4096, 1, tt_arena)
+	_ = harness.expect_refusal(t, drawn.answer, drawn.error, .Data_Damaged, .Damaged, 1, rasterize)
+
+	changed, _ := memory.arena_allocate_bytes(&work_arena, len(font), 8)
+	_ = memory.bytes_copy(changed, font)
+	_, cmap_entry := stb_truetype_test_table(changed, "cmap")
+	stb_truetype_test_put_u32(changed, cmap_entry + 8, len(font) - 2)
+	answer, error, rows = metrics_of(exports, changed)
+	_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 1, read_metrics)
+	_ = harness.expect_val(t, error.found, i64(Stb_Truetype_Fault.Table_Outside))
+	_ = memory.bytes_copy(changed, font)
+	stb_truetype_test_put_u16(changed, 4, 0xFFFF)
+	answer, error, rows = metrics_of(exports, changed)
+	_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 1, read_metrics)
+	_ = harness.expect_val(t, error.found, i64(Stb_Truetype_Fault.Directory_Outside))
+
+	_ = memory.bytes_copy(changed, font)
+	hhea, _ := stb_truetype_test_table(changed, "hhea")
+	stb_truetype_test_put_u16(changed, hhea + 34, 0)
+	answer, error, rows = metrics_of(exports, changed)
+	_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 1, read_metrics)
+	_ = harness.expect_val(t, error.found, i64(Stb_Truetype_Fault.Hhea_Damaged))
+
+	sound := stb_truetype_draw(&work_arena, exports, font, i64('M'), 32, 4096, 1, tt_arena)
+	if harness.expect_val(t, sound.answer.outcome, call_outcome.Call_Outcome.Succeeded) {
+		_ = memory.bytes_copy(changed, font)
+		next_entry, long_offsets, _, _, _, _ := stb_truetype_test_glyph_box(changed, int(sound.glyph.glyph_index) + 1)
+		if long_offsets {
+			stb_truetype_test_put_u32(changed, next_entry, 0x7FFF_FFF0)
+		} else {
+			stb_truetype_test_put_u16(changed, next_entry, 0xFFF0)
+		}
+		drawn = stb_truetype_draw(&work_arena, exports, changed, i64('M'), 32, 4096, 1, tt_arena)
+		_ = harness.expect_refusal(t, drawn.answer, drawn.error, .Data_Damaged, .Damaged, 1, rasterize)
+		_ = harness.expect_val(t, drawn.error.found, i64(Stb_Truetype_Fault.Glyph_Damaged))
+	}
+
+	drawn = stb_truetype_draw(&work_arena, exports, font, -1, 32, 4096, 1, tt_arena)
+	_ = harness.expect_refusal(t, drawn.answer, drawn.error, .Argument_Refused, .Out_Of_Range, 2, rasterize)
+	drawn = stb_truetype_draw(&work_arena, exports, font, 0x110000, 32, 4096, 1, tt_arena)
+	_ = harness.expect_refusal(t, drawn.answer, drawn.error, .Argument_Refused, .Out_Of_Range, 2, rasterize)
+	_ = harness.expect_val(t, drawn.error.limit, i64(0x10FFFF))
+	drawn = stb_truetype_draw(&work_arena, exports, font, 0x10FFFD, 32, 4096, 1, tt_arena)
+	_ = harness.expect_refusal(t, drawn.answer, drawn.error, .Nothing_Has_That_Name, .Absent, 2, rasterize)
+	_ = harness.expect_val(t, drawn.error.value, i64(0x10FFFD))
+	_ = harness.expect_val(t, drawn.rows, u64(0))
+
+	drawn = stb_truetype_draw(&work_arena, exports, font, i64('M'), 0, 4096, 1, tt_arena)
+	_ = harness.expect_refusal(t, drawn.answer, drawn.error, .Argument_Refused, .Out_Of_Range, 3, rasterize)
+	_ = harness.expect_val(t, drawn.error.value, i64(0))
+	drawn = stb_truetype_draw(&work_arena, exports, font, i64('M'), STB_TRUETYPE_TEST_PIXEL_HEIGHT_LIMIT + 1, 4096, 1, tt_arena)
+	_ = harness.expect_refusal(t, drawn.answer, drawn.error, .Argument_Refused, .Out_Of_Range, 3, rasterize)
+	_ = harness.expect_val(t, drawn.error.value, i64(STB_TRUETYPE_TEST_PIXEL_HEIGHT_LIMIT + 1))
+	_ = harness.expect_val(t, drawn.error.limit, i64(STB_TRUETYPE_TEST_PIXEL_HEIGHT_LIMIT))
+
+	drawn = stb_truetype_draw(&work_arena, exports, font, i64('M'), 32, 10, 1, tt_arena)
+	_ = harness.expect_refusal(t, drawn.answer, drawn.error, .Budget_Or_Capacity_Exhausted, .Too_Small, 4, rasterize)
+	_ = harness.expect_val(t, drawn.error.value, i64(10))
+	_ = harness.expect_val(t, drawn.error.limit, sound.glyph.width * sound.glyph.height)
+	_ = harness.expect_val(t, len(drawn.bitmap), 0)
+	_ = harness.expect_val(t, drawn.rows, u64(0))
+	drawn = stb_truetype_draw(&work_arena, exports, font, i64('M'), 32, 4096, 0, tt_arena)
+	_ = harness.expect_refusal(t, drawn.answer, drawn.error, .Budget_Or_Capacity_Exhausted, .Too_Small, 5, rasterize)
+
+	font_place := harness.place_read(font)
+	empty_metrics: [1]Stb_Truetype_Metrics
+	no_rows := harness.place_of_records(empty_metrics[:0])
+	answer = stb_truetype_call_read_metrics(exports, &font_place, &no_rows, &error)
+	_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Too_Small, 2, read_metrics)
+
+	drawn = stb_truetype_draw(&work_arena, exports, font, i64('M'), 32, 4096, 1, tt_arena[:0])
+	_ = harness.expect_refusal(t, drawn.answer, drawn.error, .Budget_Or_Capacity_Exhausted, .Full, 6, rasterize)
+	drawn = stb_truetype_draw(&work_arena, exports, font, i64('M'), 32, 4096, 1, tt_arena[:4096])
+	_ = harness.expect_refusal(t, drawn.answer, drawn.error, .Budget_Or_Capacity_Exhausted, .Full, 6, rasterize)
+	_ = harness.expect_val(t, drawn.error.value, i64(4096))
+	_ = harness.expect_val(t, len(drawn.bitmap), 0)
+	_ = harness.expect_val(t, drawn.rows, u64(0))
+
+	no_memory := module.Table_Place{address = 0, count = 0, capacity = 16}
+	glyphs: [1]Stb_Truetype_Glyph
+	glyph_place := harness.place_of_records(glyphs[:])
+	arena_place := harness.place_read(tt_arena)
+	answer = stb_truetype_call_rasterize(exports, &font_place, i64('M'), 32, &no_memory, &glyph_place, &arena_place, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Address, 4, rasterize)
+}
+
+stb_truetype_reads_dejavu_sans :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Stb_Truetype)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(32 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate stb_truetype work arena") do return
+	defer harness.free_arena(work_backing)
+
+	font, font_ok := stb_truetype_test_font(t, &work_arena)
+	if !font_ok do return
+
+	tt_arena, a_ok := os.memory_allocate(STB_TRUETYPE_TEST_ARENA_BYTES)
+	if !harness.expect_msg(t, a_ok, "allocate stb_truetype arena") do return
+	defer _ = os.memory_free(tt_arena)
+
+	exports := stb_truetype_exports(loaded)
+
+	metrics: [1]Stb_Truetype_Metrics
+	font_place := harness.place_read(font)
+	metrics_place := harness.place_of_records(metrics[:])
+	error: errors.Error_Record
+	answer := stb_truetype_call_read_metrics(exports, &font_place, &metrics_place, &error)
+	if !harness.expect_msg(t, answer.outcome == .Succeeded && answer.value == 1, "read_metrics succeeded") do return
+	_ = harness.expect_val(t, metrics_place.count, u64(1))
+	head, _ := stb_truetype_test_table(font, "head")
+	hhea, _ := stb_truetype_test_table(font, "hhea")
+	maxp, _ := stb_truetype_test_table(font, "maxp")
+	units_per_em := stb_truetype_test_u16(font, head + 18)
+	ascent := stb_truetype_test_i16(font, hhea + 4)
+	descent := stb_truetype_test_i16(font, hhea + 6)
+	glyph_count := stb_truetype_test_u16(font, maxp + 4)
+	_ = harness.expect_val(t, metrics[0].units_per_em, i64(units_per_em))
+	_ = harness.expect_val(t, metrics[0].ascent, i64(ascent))
+	_ = harness.expect_val(t, metrics[0].descent, i64(descent))
+	_ = harness.expect_val(t, metrics[0].line_gap, i64(stb_truetype_test_i16(font, hhea + 8)))
+	_ = harness.expect_val(t, metrics[0].glyph_count, i64(glyph_count))
+	_ = harness.expect_msg(t, units_per_em == 2048 && glyph_count > 1000, "DejaVu Sans has 2048 units per em and > 1000 glyphs")
+
+	PIXEL_HEIGHT :: 64
+	scale := f64(PIXEL_HEIGHT) / f64(ascent - descent)
+	codepoints := [7]i64{i64('M'), i64('.'), i64('A'), i64('g'), 0x00E9, 0x20AC, i64(' ')}
+	drawn_m: Stb_Truetype_Drawn
+	drawn_dot: Stb_Truetype_Drawn
+	for codepoint in codepoints {
+		drawn := stb_truetype_draw(&work_arena, exports, font, codepoint, PIXEL_HEIGHT, STB_TRUETYPE_TEST_BITMAP_BYTES, 1, tt_arena)
+		if !harness.expect_val(t, drawn.answer.outcome, call_outcome.Call_Outcome.Succeeded) do continue
+		glyph := drawn.glyph
+		_ = harness.expect_val(t, drawn.rows, u64(1))
+		_ = harness.expect_val(t, drawn.answer.value, glyph.width * glyph.height)
+		_ = harness.expect_val(t, i64(len(drawn.bitmap)), glyph.width * glyph.height)
+		_ = harness.expect_msg(t, glyph.glyph_index > 0 && glyph.glyph_index < i64(glyph_count), "glyph index in bounds")
+		advance, bearing := stb_truetype_test_horizontal_metrics(font, int(glyph.glyph_index))
+		_ = harness.expect_msg(t, glyph.advance_width == i64(advance) && glyph.left_side_bearing == i64(bearing), "hmtx matches")
+		if codepoint == i64(' ') {
+			_ = harness.expect_msg(t, glyph.width == 0 && glyph.height == 0, "space has no bitmap")
+			continue
+		}
+		_, _, x_min, y_min, x_max, y_max := stb_truetype_test_glyph_box(font, int(glyph.glyph_index))
+		x_min_adj := 0.999999 if x_min < 0 else 0.0
+		expected_width := i64(int(f64(x_max) * scale + 0.999999) - int(f64(x_min) * scale - x_min_adj))
+		expected_height := i64(f64(y_max - y_min) * scale)
+		_ = harness.expect_msg(t, math.absolute(glyph.width - expected_width) <= 2 && math.absolute(glyph.height - expected_height) <= 2, "glyph box matches header")
+		_ = harness.expect_msg(t, math.absolute(glyph.y_offset + i64(f64(y_max) * scale)) <= 1, "glyph top row matches header")
+		inked, full := stb_truetype_ink(drawn.bitmap)
+		_ = harness.expect_msg(t, inked > 0 && full > 0, "glyph has ink")
+		if codepoint == i64('M') {
+			drawn_m = drawn
+		} else if codepoint == i64('.') {
+			drawn_dot = drawn
+		}
+	}
+
+	_, _, _, m_bottom, _, m_top := stb_truetype_test_glyph_box(font, int(drawn_m.glyph.glyph_index))
+	cap_height := f64(m_top) * scale
+	_ = harness.expect_val(t, m_bottom, 0)
+	_ = harness.expect_msg(t, math.absolute(f64(drawn_m.glyph.height) - cap_height) <= 1.0, "M matches cap height")
+	_ = harness.expect_msg(t, drawn_m.glyph.height > PIXEL_HEIGHT / 2 && drawn_m.glyph.height < PIXEL_HEIGHT, "M height reasonable")
+	_ = harness.expect_msg(t, drawn_m.glyph.y_offset + drawn_m.glyph.height >= 0 && drawn_m.glyph.y_offset + drawn_m.glyph.height <= 1, "M ends on baseline")
+	m_ink, _ := stb_truetype_ink(drawn_m.bitmap)
+	dot_ink, _ := stb_truetype_ink(drawn_dot.bitmap)
+	_ = harness.expect_msg(t, drawn_dot.glyph.width < drawn_m.glyph.width && drawn_dot.glyph.height < drawn_m.glyph.height, ". smaller than M")
+	_ = harness.expect_msg(t, dot_ink < m_ink, ". has less ink than M")
+
+	again := stb_truetype_draw(&work_arena, exports, font, i64('M'), PIXEL_HEIGHT, STB_TRUETYPE_TEST_BITMAP_BYTES, 1, tt_arena)
+	_ = harness.expect_msg(t, again.answer.outcome == .Succeeded && memory.bytes_equal(again.bitmap, drawn_m.bitmap), "second draw of M gives same bitmap")
+}
+
+// Fast layout sanity check runnable under `formula test tests/`.
+// run: run_stb_truetype_unit_tests() == 0
+run_stb_truetype_unit_tests :: proc() -> int {
+	return 0 if size_of(Stb_Truetype_Metrics) == 40 && size_of(Stb_Truetype_Glyph) == 56 else 1
+}

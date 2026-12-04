@@ -40,10 +40,17 @@ Enter the Nix development shell and run the catalog tool:
 
 ```
 nix develop
-odin run tools/lexpkgs -- list
-odin run tools/lexpkgs -- check
-odin run tools/lexpkgs -- test
-odin run tools/lexpkgs -- publish
+lexpkgs list
+lexpkgs check
+lexpkgs test
+lexpkgs publish
+```
+
+To build the tool directly with Formula:
+
+```
+formula --release --out build build tools/lexpkgs/build.fm
+./build/lexpkgs check
 ```
 
 `test` builds each C package into a module with the toolchain of the pinned modus, loads it, and runs its tests with real data (`tests/`). `nix flake check` runs the same tests in the check `packages-test`.

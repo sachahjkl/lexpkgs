@@ -7,9 +7,12 @@
       url = "https://flakehub.com/f/cachix/git-hooks.nix/0.1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # The compiler, the thin libc, the contract headers and the converter of
-    # modules of modus. It keeps its own nixpkgs: a module of lexpkgs comes
-    # from the exact toolchain that builds the modules of modus.
+    formula = {
+      url = "github:sachahjkl/formula/v0.4.3";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    # The pure-Formula modus tree: thin libc, contract packages, Lex evaluator,
+    # lex CLI, clang, lld, and llvm tools (zero Odin).
     modus.url = "github:sachahjkl/modus";
   };
 
@@ -18,17 +21,18 @@
     pkgs = inputs.nixpkgs.legacyPackages.${system};
     inherit (pkgs) lib;
 
-    # The tools of a module build of modus: its Odin, clang, lld, llvm and
-    # the binary of the modus tool.
-    modusShell = inputs.modus.devShells.${system}.release;
-    modusTool = inputs.modus.packages.${system}.modustool;
+    formulaPkg = inputs.formula.packages.${system}.default;
+    lexPkg = inputs.modus.packages.${system}.lex;
 
-    # The C headers of the contract packages of modus (src/md/c_packages.md).
-    # The tool runs from the root of the repository of modus.
-    contractHeaders = pkgs.runCommand "modus-c-headers" {} ''
-      cd ${inputs.modus}
-      ${modusTool}/bin/modustool c-headers $out
-    '';
+    # Tools for compiling C modules, running Formula tests, and linting Lex files.
+    cBuildTools = [
+      formulaPkg
+      lexPkg
+      pkgs.llvmPackages_18.clang-unwrapped
+      pkgs.llvmPackages.lld
+      pkgs.llvmPackages.bintools-unwrapped
+      pkgs.zstd
+    ];
 
     # Each package with a recipe is a C package. The flake reads the archive,
     # the hash, the root and the patches of each recipe, so the hash is
@@ -70,7 +74,7 @@
       sourceVariables
       // {
         MODUS_SOURCE = "${inputs.modus}";
-        MODUS_C_HEADERS = "${contractHeaders}";
+        LEX_BIN = "${lexPkg}/bin/lex";
         LEXPKGS_TEST_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf";
         LEXPKGS_TEST_SOUND = testSound;
         LEXPKGS_TEST_SOUND_SAMPLES = "${testSoundSamples}";
@@ -88,19 +92,27 @@
 
     lexpkgsTool = pkgs.stdenvNoCC.mkDerivation {
       pname = "lexpkgs-tool";
-      version = "0.1.0";
+      version = "0.2.0";
       src = ./.;
-      nativeBuildInputs = [pkgs.odin];
+      nativeBuildInputs = [formulaPkg];
       buildPhase = ''
+        runHook preBuild
         export HOME="$TMPDIR"
-        odin build tools/lexpkgs -vet -out:lexpkgs
+        mkdir -p build
+        formula --release --out build build tools/lexpkgs/build.fm
+        runHook postBuild
       '';
       installPhase = ''
+        runHook preInstall
         mkdir -p $out/bin
-        cp lexpkgs $out/bin/lexpkgs
+        cp build/lexpkgs $out/bin/lexpkgs
+        chmod 0755 $out/bin/lexpkgs
+        runHook postInstall
       '';
     };
   in {
+    formatter.${system} = pkgs.alejandra;
+
     packages.${system} = {
       default = lexpkgsTool;
       lexpkgs = lexpkgsTool;
@@ -111,18 +123,37 @@
 
       lexpkgs-tool-test =
         pkgs.runCommand "lexpkgs-tool-test" {
-          nativeBuildInputs = [pkgs.odin];
+          nativeBuildInputs = [formulaPkg];
         } ''
           export HOME="$TMPDIR"
-          cd ${./.}
-          odin test tools/lexpkgs -vet -out:"$TMPDIR/lexpkgs_test"
+          cd "$TMPDIR"
+          formula check ${./.}/tools/lexpkgs
+          formula --release check ${./.}/tools/lexpkgs
+          formula test ${./.}/tools/lexpkgs
+          formula --release test ${./.}/tools/lexpkgs
+          formula check ${./.}/pkgs/modus_sdk
+          formula --target modus check ${./.}/pkgs/modus_sdk
           touch "$out"
         '';
 
+      lexpkgs-tests-unit = pkgs.runCommand "lexpkgs-tests-unit" ({
+          nativeBuildInputs = [formulaPkg];
+        }
+        // testEnvironment) ''
+        export HOME="$TMPDIR"
+        cd ${./.}
+        COLS="--collection modus=$MODUS_SOURCE/src/library/modus --collection lex=$MODUS_SOURCE/src/library/lex --collection internal=$MODUS_SOURCE/src/library/internal"
+        formula $COLS check tests
+        formula --release $COLS check tests
+        formula $COLS test tests
+        formula --release $COLS test tests
+        touch "$out"
+      '';
+
       # The catalog checks, and the evaluation of each Lex declaration by the
-      # tools of the pinned modus.
+      # pure-Formula tools of the pinned modus.
       lexpkgs-check = pkgs.runCommand "lexpkgs-check" ({
-          nativeBuildInputs = modusShell.nativeBuildInputs ++ [lexpkgsTool];
+          nativeBuildInputs = cBuildTools ++ [lexpkgsTool];
         }
         // testEnvironment) ''
         export HOME="$TMPDIR"
@@ -136,7 +167,7 @@
       # Each C package builds into a module of modus, and its exports run
       # with real data.
       packages-test = pkgs.runCommand "lexpkgs-packages-test" ({
-          nativeBuildInputs = modusShell.nativeBuildInputs ++ [lexpkgsTool pkgs.zstd];
+          nativeBuildInputs = cBuildTools ++ [lexpkgsTool];
         }
         // testEnvironment) ''
         export HOME="$TMPDIR"
@@ -149,8 +180,7 @@
     };
 
     devShells.${system}.default = pkgs.mkShell ({
-        inputsFrom = [modusShell];
-        packages = [pkgs.prek pkgs.zstd] ++ preCommitCheck.enabledPackages;
+        packages = cBuildTools ++ [lexpkgsTool pkgs.prek] ++ preCommitCheck.enabledPackages;
         inherit (preCommitCheck) shellHook;
       }
       // testEnvironment);

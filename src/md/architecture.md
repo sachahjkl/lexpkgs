@@ -13,13 +13,13 @@ Every package in `pkgs/` exposes an explicit buffer-in, buffer-out or store-VFS 
 - Codecs (`stb_image`, `stb_image_write`, `stb_truetype`, `stb_vorbis`, `zstd`) read caller-lent input bytes, allocate scratch space exclusively from a caller-lent arena, and append results to caller-lent output bytes. The form of each C package, its typed exports and its error record are in [c_packages.md](c_packages.md).
 - Audio DSP (`miniaudio`) compiles the upstream miniaudio with device I/O, threading, stdio, and dynamic loading off (`MA_NO_DEVICE_IO`, `MA_NO_THREADING`, `MA_NO_STDIO`, `MA_NO_RUNTIME_LINKING`), and resamples and mixes samples into lent PCM buffers destined for `modus` sound rings.
 - Embedded engines (`sqlite`, `lua`) run with `SQLITE_OS_OTHER=1` or pure-computation Lua libraries (`base`, `coroutine`, `table`, `string`, `math`, `utf8`), never exposing filesystem, process, or clock ambient access.
-- `modus_sdk` is a freestanding Odin library package with zero `core:*` imports, offering typed capability validation, `MODTREE2` asset helpers, and linear arenas over caller-owned memory.
+- `modus_sdk` is a freestanding Formula library package with zero host imports, offering typed capability validation, `MODTREE2` asset helpers, and linear arenas over caller-owned memory.
 
 ### Content-addressed Lex recipes and pins
 
 - The recipe of each C package (`pkgs/<name>/<name>.recipe`) pins the upstream archive, its version, its SHA-256 hash and its license. `pins.lex` at the repository root and in each package holds the pins of the declaration inputs in the format of modus: `{}`, because no project of lexpkgs has a declaration input.
-- `project.lex` uses `let ... in project { ... }` with `here()`, checked size units (`MiB`, `KiB`), `with` that replaces existing fields only, and `recipe(...)` declarations so changing any source or compiler byte changes the recipe hash. `lexpkgs check` formats and lints each file with `modustool lex`, evaluates it with the declaration evaluator of the pinned modus, and loads it with its pins as the projects service of modus does.
-- An Odin package ships `module.txt` (its module name, imports and `library` flag) for `modustool module-build`. A C package ships its recipe and its manifest instead: the recipe says how to build it, and the manifest describes its exports.
+- `project.lex` uses `lexicon { about = ..., license = ..., source = here(), outputs = { ... = described(recipe(modus.catalog.modules.host, ...), { about = ... }) } }` with checked size units (`MiB`, `KiB`) and `recipe(...)` declarations so changing any source or compiler byte changes the recipe hash. `lexpkgs check` formats and lints each file with `lex`, evaluates it with the declaration evaluator of the pinned modus, and loads it with its pins as the projects service of modus does.
+- A Formula package ships `module.txt` (its module name, imports and `library` flag) for `modustool module-build`. A C package ships its recipe and its manifest instead: the recipe says how to build it, and the manifest describes its exports.
 
 ### Program trees and QUIC publication
 
@@ -36,4 +36,4 @@ Every package in `pkgs/` exposes an explicit buffer-in, buffer-out or store-VFS 
 
 - Every numeric bound in adapter code must declare one of four kinds: **Computed**, **Plan value**, **Format property**, or **Inline capacity**.
 - Closed format sets use explicit `enum` types in the manifest; an export refuses a word that names no member. Failures use the error record of the modus contract, not a status enum of each package.
-- `tools/lexpkgs -- check` enforces the zero-POSIX header ban across every source file in `pkgs/` so regressions fail before any build runs.
+- `lexpkgs check` enforces the zero-POSIX header ban and freestanding Formula import ban across every source file in `pkgs/` so regressions fail before any build runs.

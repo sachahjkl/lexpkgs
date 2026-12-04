@@ -20,19 +20,19 @@ A C package of `lexpkgs` turns one C library of others into one modus module: th
 | File | What it holds |
 |---|---|
 | `pkgs/<name>/<name>.recipe` | The pin and the build: the archive, its SHA-256, its license, its root, the C files of the source, the glue, the patches, the forced headers, the definitions, the flags. The only place of the version and the hash |
-| `pkgs/<name>/<name>.manifest` | The description of the exports, in the manifest format of modus (`tools/modustool/build/manifest.odin` of modus) |
+| `pkgs/<name>/<name>.manifest` | The description of the exports, in the manifest format of modus |
 | `pkgs/<name>/<name>_entry.c` | The exports |
 | `pkgs/<name>/<name>_conf.h` | The configuration that each C file of the source reads first (`force_include`), when the library needs one |
 | `pkgs/<name>/<name>_*.c`, `<name>_*.h` | Other glue of the package: the VFS of SQLite, the output of Lua, the C types of the manifest |
 | `pkgs/<name>/patches/NNNN-<subject>.patch` | The changes of the source, in the order of their names |
 | `pkgs/<name>/project.lex`, `pins.lex` | The Lex project of the package and the pins of its declaration inputs (`{}`: it has none), in the forms that modus reads. They never carry the version, the hash, the license or the definitions of the compile. `lexpkgs check` evaluates each one with the evaluator of the pinned modus and loads it as the projects service of modus does |
-| `tests/<name>_test.odin` | The test of the module with real data |
+| `tests/<name>_test.fm` | The Formula test of the module with real data |
 
 - **Names.** A C type of a package is `<Package>_<Name>` (`Zstd_Frame_Info`), a C constant is `<PACKAGE>_<NAME>` (`ZSTD_LEVEL_LIMIT`), and an export is `<package>_<verb>` (`zstd_compress`). A record and an enum of the manifest have the same `<Name>` as their C type without the package prefix. A name of the contract of modus keeps its prefix `Modus_` or `MODUS_`.
-- **The contract headers are generated.** The glue includes `modus_call_outcome.h` and `modus_errors.h`, which `modustool c-headers` writes from the contract packages of modus. No package copies an outcome value or an error kind by hand.
+- **The contract headers are generated.** The glue includes `modus_types.h`, `modus_call_outcome.h`, `modus_errors.h`, and `modus_module.h`, generated from the Formula contract packages of modus. No package copies an outcome value or an error kind by hand.
 - **The recipe names the C runtime.** The key `runtime: thin_libc` names the thin libc of modus. A recipe never lists files of the modus repository.
 - **The flags of a module are not in the recipe.** The build gives the flags of each C file of a modus module (`outside_source.md` of modus). A recipe holds the flags and the definitions of its package only.
-- **A C package has no `module.txt`.** Its recipe and its manifest give its name and its exports. `module.txt` stays the build file of an Odin package (`modus_sdk`).
+- **A C package has no `module.txt`.** Its recipe and its manifest give its name and its exports. `module.txt` stays the build file of a Formula package (`modus_sdk`).
 
 ## The error form
 
@@ -87,14 +87,14 @@ export zstd_decompress
 
 ## The build and the test
 
-- **The flake** takes modus as an input. It reads each recipe, fetches the archive at its hash, applies the patches, and gives the root of the source to the shells and to the checks as `<NAME>_SOURCE`. It gives `MODUS_SOURCE`, the pinned modus tree: the contract headers come from `modustool c-headers`, and the thin libc from `src/outside/c_programs/thin_libc` of that tree.
-- **The build of a module** follows the C build of modus: `clang` with the flags of the recipe, `ld.lld -r` into one relocatable object, then the converter of modus with the manifest. The build refuses an undefined symbol, an instruction that reaches the host (`syscall`, `cpuid`, `rdtsc`, `in`, `out` and their kin), and a header outside the package, the source and the thin libc.
+- **The flake** takes modus and Formula as inputs. It reads each recipe, fetches the archive at its hash, applies the patches, and gives the root of the source to the shells and to the checks as `<NAME>_SOURCE`. It gives `MODUS_SOURCE`, the pinned modus tree: the thin libc comes from `src/outside/c_programs/thin_libc` of that tree, and the Formula contract and Lex packages come from `src/library/` of that tree.
+- **The build of a module** follows the C build of modus: `clang` with the flags of the recipe, `ld.lld -r` into one relocatable object, then the ELF64-to-Modus converter with the manifest. The build refuses an undefined symbol, an instruction that reaches the host (`syscall`, `cpuid`, `rdtsc`, `in`, `out` and their kin), and a header outside the package, the source and the thin libc.
 - **The test** loads each module with the module reader of modus (`modus:contract/module`: `validate`, `copy_segments`, `rebase`, `export_address`) and calls its exports with their typed signatures. It tests the edges and the refusals first: empty input, cut input, output too small, arena too small, a dimension past the limit. Then it runs real data:
 
 | Package | Real data | Check |
 |---|---|---|
-| `stb_image` | The PNG suite of the stb archive | Each pixel equals the pixels of `core:image/png` |
-| `stb_image_write` | An image that the test draws | The PNG decoded by `core:image/png`, and the PNG, BMP and TGA decoded by `stb_image`, give the drawn pixels |
+| `stb_image` | The PNG suite of the stb archive | Each pixel equals the pixels of the pure-Formula reference PNG decoder in `tests/harness.fm` |
+| `stb_image_write` | An image that the test draws | The PNG decoded by the reference PNG decoder, and the PNG, BMP and TGA decoded by `stb_image`, give the drawn pixels |
 | `stb_truetype` | DejaVu Sans | The metrics equal the `head` and `hhea` tables that the test reads itself; a glyph has its box and its ink |
 | `stb_vorbis` | A sound of the freedesktop sound theme | Channels, rate and frames of the stream; samples close to the decode of `libvorbis` |
 | `zstd` | Text, random and repetitive bytes | The round trip gives the same bytes; a damaged frame fails its checksum |
@@ -102,7 +102,7 @@ export zstd_decompress
 | `lua` | Scripts | Output, diagnostic and status; the heap is empty after `lua_close` |
 | `sqlite` | SQL | Rows, cells and dirty ranges; `PRAGMA integrity_check` |
 
-- **The seam with the tool of modus.** Today the test uses `manifest_parse` and `convert_elf_with_manifest` of the package `build` of the modus tool, through `-collection:modustool`. The proposal to modus: a command `modustool c-module <recipe> <source root> <out>` that reads a recipe and does the compile, the checks and the conversion. Then the test calls the command, and the C build of a module has one place.
+- **The seam with the tool of modus.** Today `tests/harness.fm` converts ELF64 objects into Modus modules directly using `modus:contract/module_file_writer`. The proposal to modus: a command `modustool c-module <recipe> <source root> <out>` that reads a recipe and does the compile, the checks and the conversion. Then the test calls the command, and the C build of a module has one place.
 
 ## The move of zstd, lua and sqlite
 

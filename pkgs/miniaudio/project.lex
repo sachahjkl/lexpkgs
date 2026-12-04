@@ -7,14 +7,15 @@ let
   },
   release_build = default_build with { heap = 16 MiB },
 in
-project {
+lexicon {
+  about = "Resamples and mixes interleaved 16-bit PCM audio buffers.",
+  license = "MIT-0 OR Unlicense",
   source = here(),
   outputs = {
-    default = recipe(catalog.modules.host, release_build),
-    source = here(),
+    default = described(recipe(modus.catalog.modules.host, release_build), { about = "Builds the miniaudio module." }),
   },
   development = {
-    modules = [catalog.modules.host],
+    modules = [modus.catalog.modules.host],
     stores = [store("miniaudio", .Read)],
   },
 }

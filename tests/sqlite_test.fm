@@ -1,0 +1,838 @@
+// The test of the module of SQLite: the refusals and the edges first, then
+// typed queries, 10000 rows, VACUUM, the dirty ranges, a reopen over the
+// synced bytes only, and the limits of the heap and of the database place.
+module lexpkgs_tests
+
+import "formula:collections"
+import "formula:format"
+import "formula:memory"
+import "formula:os"
+import "formula:strings"
+import "formula:testing"
+import harness "harness.fm"
+import "modus:contract/call_outcome"
+import "modus:contract/errors"
+import module "modus:contract/module"
+
+Sqlite_Result_Code :: enum i64 {
+	Error    = 1,
+	Readonly = 8,
+	Full     = 13,
+	Not_A_Db = 26,
+}
+
+Sqlite_Value_Kind :: enum u8 {
+	None      = 0,
+	Null      = 1,
+	Integer   = 2,
+	Real_Bits = 3,
+	Text      = 4,
+	Blob      = 5,
+}
+
+Sqlite_Open_Options :: struct {
+	fresh:          u8,
+	read_only:      u8,
+	reserved:       [2]u8,
+	page_size:      u32,
+	random_seed:    u64,
+	database_bytes: u64,
+	heap_bytes:     u32,
+	reserved_2:     u32,
+}
+#assert(size_of(Sqlite_Open_Options) == 32)
+
+Sqlite_Session_Info :: struct {
+	version_number: i64,
+	database_bytes: u64,
+	dirty_pages:    u64,
+	page_size:      u32,
+	open:           u8,
+	read_only:      u8,
+	reserved:       [2]u8,
+}
+#assert(size_of(Sqlite_Session_Info) == 32)
+
+Sqlite_Column_Row :: struct {
+	column_index:   u32,
+	declared_kind:  Sqlite_Value_Kind,
+	name_length:    u8,
+	name_truncated: u8,
+	reserved:       u8,
+	name:           [64]u8,
+}
+#assert(size_of(Sqlite_Column_Row) == 72)
+
+Sqlite_Cell_Row :: struct {
+	row_index:       u32,
+	column_index:    u32,
+	value_kind:      Sqlite_Value_Kind,
+	reserved:        [7]u8,
+	integer_or_bits: i64,
+	payload_offset:  u32,
+	payload_length:  u32,
+}
+#assert(size_of(Sqlite_Cell_Row) == 32)
+
+Sqlite_Query_Summary :: struct {
+	column_count:   u32,
+	row_count:      u32,
+	changes:        i64,
+	dirty_pages:    u64,
+	database_bytes: u64,
+	has_rows:       u8,
+	reserved:       [7]u8,
+}
+#assert(size_of(Sqlite_Query_Summary) == 40)
+
+Sqlite_Dirty_Range_Row :: struct {
+	byte_offset: u64,
+	byte_length: u64,
+}
+#assert(size_of(Sqlite_Dirty_Range_Row) == 16)
+
+Sqlite_Exports :: struct {
+	session_open:            rawptr,
+	session_execute:         rawptr,
+	session_dirty_ranges:    rawptr,
+	session_mark_synced:     rawptr,
+	session_info:            rawptr,
+	session_last_diagnostic: rawptr,
+	session_close:           rawptr,
+	version_number:          proc "c" () -> i64,
+}
+
+SQLITE_OPERATION_OPEN :: 1
+SQLITE_OPERATION_EXECUTE :: 2
+SQLITE_OPERATION_DIRTY_RANGES :: 3
+SQLITE_OPERATION_INFO :: 5
+SQLITE_OPERATION_LAST_DIAGNOSTIC :: 6
+SQLITE_OPERATION_CLOSE :: 7
+
+sqlite_exports :: proc(loaded: harness.Loaded_Module) -> Sqlite_Exports {
+	return Sqlite_Exports{
+		session_open            = harness.export_of(loaded, "sqlite_session_open"),
+		session_execute         = harness.export_of(loaded, "sqlite_session_execute"),
+		session_dirty_ranges    = harness.export_of(loaded, "sqlite_session_dirty_ranges"),
+		session_mark_synced     = harness.export_of(loaded, "sqlite_session_mark_synced"),
+		session_info            = harness.export_of(loaded, "sqlite_session_info"),
+		session_last_diagnostic = harness.export_of(loaded, "sqlite_session_last_diagnostic"),
+		session_close           = harness.export_of(loaded, "sqlite_session_close"),
+		version_number          = transmute(proc "c" () -> i64)harness.export_of(loaded, "sqlite_version_number"),
+	}
+}
+
+sqlite_call_open :: proc(exports: Sqlite_Exports, options: ^Sqlite_Open_Options, database, info: ^module.Table_Place, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.session_open, harness.ptr_arg(options), harness.ptr_arg(database), harness.ptr_arg(info), harness.ptr_arg(error))
+}
+
+sqlite_call_execute :: proc(exports: Sqlite_Exports, sql: ^harness.Text, database, columns, cells, payload, diagnostic, summary: ^module.Table_Place, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.session_execute, harness.ptr_arg(sql), harness.ptr_arg(database), harness.ptr_arg(columns), harness.ptr_arg(cells), harness.ptr_arg(payload), harness.ptr_arg(diagnostic), harness.ptr_arg(summary), harness.ptr_arg(error))
+}
+
+sqlite_call_dirty_ranges :: proc(exports: Sqlite_Exports, ranges: ^module.Table_Place, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.session_dirty_ranges, harness.ptr_arg(ranges), harness.ptr_arg(error))
+}
+
+sqlite_call_mark_synced :: proc(exports: Sqlite_Exports, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.session_mark_synced, harness.ptr_arg(error))
+}
+
+sqlite_call_info :: proc(exports: Sqlite_Exports, info: ^module.Table_Place, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.session_info, harness.ptr_arg(info), harness.ptr_arg(error))
+}
+
+sqlite_call_last_diagnostic :: proc(exports: Sqlite_Exports, diagnostic: ^module.Table_Place, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.session_last_diagnostic, harness.ptr_arg(diagnostic), harness.ptr_arg(error))
+}
+
+sqlite_call_close :: proc(exports: Sqlite_Exports, database: ^module.Table_Place, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.session_close, harness.ptr_arg(database), harness.ptr_arg(error))
+}
+
+Sqlite_Buffers :: struct {
+	columns:    []Sqlite_Column_Row,
+	cells:      []Sqlite_Cell_Row,
+	payload:    []u8,
+	diagnostic: []u8,
+}
+
+sqlite_buffers_make :: proc(arena: ^memory.Arena) -> Sqlite_Buffers {
+	cols, _ := memory.arena_allocate_slice(arena, Sqlite_Column_Row, 72)
+	cells, _ := memory.arena_allocate_slice(arena, Sqlite_Cell_Row, 16384)
+	payload, _ := memory.arena_allocate_bytes(arena, 256 << 10, 8)
+	diag, _ := memory.arena_allocate_bytes(arena, 512, 8)
+	return Sqlite_Buffers{columns = cols, cells = cells, payload = payload, diagnostic = diag}
+}
+
+Sqlite_Result :: struct {
+	answer:        harness.Answer,
+	error:         errors.Error_Record,
+	summary:       Sqlite_Query_Summary,
+	summary_count: u64,
+	columns:       []Sqlite_Column_Row,
+	cells:         []Sqlite_Cell_Row,
+	payload:       []u8,
+	diagnostic:    string,
+}
+
+sqlite_open :: proc(exports: Sqlite_Exports, options_in: Sqlite_Open_Options, database: []u8) -> (answer: harness.Answer, info: Sqlite_Session_Info, error: errors.Error_Record) {
+	options := options_in
+	database_place := harness.place_read(database)
+	rows: [1]Sqlite_Session_Info
+	info_place := harness.place_of_records(rows[:])
+	answer = sqlite_call_open(exports, &options, &database_place, &info_place, &error)
+	if info_place.count == 1 {
+		info = rows[0]
+	}
+	return
+}
+
+sqlite_execute :: proc(exports: Sqlite_Exports, sql: string, database: []u8, buffers: Sqlite_Buffers) -> (result: Sqlite_Result) {
+	text := harness.text_of(sql)
+	database_place := harness.place_read(database)
+	columns_place := harness.place_of_records(buffers.columns)
+	cells_place := harness.place_of_records(buffers.cells)
+	payload_place := harness.place_append(buffers.payload)
+	diagnostic_place := harness.place_append(buffers.diagnostic)
+	summary: [1]Sqlite_Query_Summary
+	summary_place := harness.place_of_records(summary[:])
+	result.answer = sqlite_call_execute(exports, &text, &database_place, &columns_place, &cells_place, &payload_place, &diagnostic_place, &summary_place, &result.error)
+	result.summary = summary[0]
+	result.summary_count = summary_place.count
+	col_n := int(columns_place.count)
+	if col_n > len(buffers.columns) do col_n = len(buffers.columns)
+	cell_n := int(cells_place.count)
+	if cell_n > len(buffers.cells) do cell_n = len(buffers.cells)
+	pay_n := int(payload_place.count)
+	if pay_n > len(buffers.payload) do pay_n = len(buffers.payload)
+	diag_n := int(diagnostic_place.count)
+	if diag_n > len(buffers.diagnostic) do diag_n = len(buffers.diagnostic)
+	result.columns = buffers.columns[:col_n]
+	result.cells = buffers.cells[:cell_n]
+	result.payload = buffers.payload[:pay_n]
+	result.diagnostic = string(buffers.diagnostic[:diag_n])
+	return
+}
+
+sqlite_close :: proc(exports: Sqlite_Exports, database: []u8) -> (answer: harness.Answer, error: errors.Error_Record) {
+	database_place := harness.place_read(database)
+	answer = sqlite_call_close(exports, &database_place, &error)
+	return
+}
+
+sqlite_info :: proc(exports: Sqlite_Exports) -> (answer: harness.Answer, info: Sqlite_Session_Info) {
+	error: errors.Error_Record
+	rows: [1]Sqlite_Session_Info
+	place := harness.place_of_records(rows[:])
+	answer = sqlite_call_info(exports, &place, &error)
+	info = rows[0]
+	return
+}
+
+sqlite_cell_text :: proc "contextless" (cell: Sqlite_Cell_Row, payload: []u8) -> string {
+	start := int(cell.payload_offset)
+	return string(payload[start : start + int(cell.payload_length)])
+}
+
+sqlite_cell_real :: proc "contextless" (cell: Sqlite_Cell_Row) -> f64 {
+	return transmute(f64)cell.integer_or_bits
+}
+
+sqlite_expect_success :: proc(t: ^testing.T, result: Sqlite_Result, location := #caller_location) -> bool {
+	return harness.expect_msg(t, result.answer.outcome == .Succeeded, result.diagnostic, location)
+}
+
+sqlite_sync :: proc(
+	t: ^testing.T,
+	arena: ^memory.Arena,
+	exports: Sqlite_Exports,
+	database: []u8,
+	store: []u8,
+	store_len: ^int,
+	database_bytes: u64,
+) {
+	error: errors.Error_Record
+	one: [1]Sqlite_Dirty_Range_Row
+	place := harness.place_of_records(one[:])
+	answer := sqlite_call_dirty_ranges(exports, &place, &error)
+	ranges: []Sqlite_Dirty_Range_Row
+	if answer.outcome == .Succeeded {
+		ranges = one[:int(place.count)]
+	} else {
+		_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Too_Small, 1, SQLITE_OPERATION_DIRTY_RANGES)
+		_ = harness.expect_val(t, place.count, u64(0))
+		_ = harness.expect_val(t, error.value, i64(1))
+		needed := error.limit
+		all, _ := memory.arena_allocate_slice(arena, Sqlite_Dirty_Range_Row, int(needed))
+		place = harness.place_of_records(all)
+		answer = sqlite_call_dirty_ranges(exports, &place, &error)
+		_ = harness.expect_val(t, answer.outcome, call_outcome.Call_Outcome.Succeeded)
+		_ = harness.expect_val(t, answer.value, needed)
+		ranges = all[:int(place.count)]
+	}
+	for dirty in ranges {
+		_ = harness.expect_msg(t, dirty.byte_length > 0, "a dirty range has bytes")
+		_ = harness.expect_msg(t, dirty.byte_offset <= database_bytes && dirty.byte_length <= database_bytes - dirty.byte_offset, "dirty range inside database")
+	}
+	for dirty in ranges {
+		off := int(dirty.byte_offset)
+		ln := int(dirty.byte_length)
+		_ = memory.bytes_copy(store[off : off + ln], database[off : off + ln])
+	}
+	store_len^ = int(database_bytes)
+	marked := sqlite_call_mark_synced(exports, &error)
+	_ = harness.expect_val(t, marked.outcome, call_outcome.Call_Outcome.Succeeded)
+	_, info := sqlite_info(exports)
+	_ = harness.expect_val(t, info.dirty_pages, u64(0))
+}
+
+sqlite_expect_integrity :: proc(t: ^testing.T, exports: Sqlite_Exports, database: []u8, buffers: Sqlite_Buffers, location := #caller_location) {
+	check := sqlite_execute(exports, "PRAGMA integrity_check;", database, buffers)
+	if sqlite_expect_success(t, check, location) && harness.expect_val(t, len(check.cells), 1, location) {
+		_ = harness.expect_val(t, sqlite_cell_text(check.cells[0], check.payload), "ok", location)
+	}
+}
+
+sqlite_builds_freestanding :: proc(t: ^testing.T) {
+	harness.expect_freestanding(t, .Sqlite)
+}
+
+sqlite_numbers_its_exports_in_the_manifest_order :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Sqlite)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	export_names := [8]string{
+		"sqlite_session_open",
+		"sqlite_session_execute",
+		"sqlite_session_dirty_ranges",
+		"sqlite_session_mark_synced",
+		"sqlite_session_info",
+		"sqlite_session_last_diagnostic",
+		"sqlite_session_close",
+		"sqlite_version_number",
+	}
+	for name, index in export_names {
+		_ = harness.expect_val(t, harness.export_number(loaded, name), i64(index + 1))
+	}
+	exports := sqlite_exports(loaded)
+	_ = harness.expect_val(t, exports.version_number(), i64(3054001))
+
+	read_only_after_load := false
+	for index in u32(1) ..< module.count(loaded.file, .Segments) {
+		segment, _ := module.record(loaded.file, .Segments, index, module.Segment)
+		if .Read_Only_After_Load in segment.flags do read_only_after_load = true
+	}
+	_ = harness.expect_msg(t, read_only_after_load, "the module has a Read_Only_After_Load segment")
+}
+
+sqlite_refuses_calls_on_a_closed_session :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Sqlite)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(4 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate sqlite work arena") do return
+	defer harness.free_arena(work_backing)
+
+	exports := sqlite_exports(loaded)
+	database, _ := memory.arena_allocate_bytes(&work_arena, 64 << 10, 8)
+	buffers := sqlite_buffers_make(&work_arena)
+
+	answer, info := sqlite_info(exports)
+	_ = harness.expect_val(t, answer.outcome, call_outcome.Call_Outcome.Succeeded)
+	_ = harness.expect_val(t, answer.value, i64(0))
+	_ = harness.expect_val(t, info.open, u8(0))
+	_ = harness.expect_val(t, info.version_number, i64(3054001))
+
+	result := sqlite_execute(exports, "SELECT 1;", database, buffers)
+	_ = harness.expect_refusal(t, result.answer, result.error, .Wrong_State, .State, 0, SQLITE_OPERATION_EXECUTE)
+	error: errors.Error_Record
+	ranges: [8]Sqlite_Dirty_Range_Row
+	ranges_place := harness.place_of_records(ranges[:])
+	_ = harness.expect_refusal(t, sqlite_call_dirty_ranges(exports, &ranges_place, &error), error, .Wrong_State, .State, 0, SQLITE_OPERATION_DIRTY_RANGES)
+	_ = harness.expect_refusal(t, sqlite_call_mark_synced(exports, &error), error, .Wrong_State, .State, 0, 4)
+	closed, close_error := sqlite_close(exports, database)
+	_ = harness.expect_refusal(t, closed, close_error, .Wrong_State, .State, 0, SQLITE_OPERATION_CLOSE)
+}
+
+sqlite_refuses_bad_open_options :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Sqlite)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(2 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate sqlite work arena") do return
+	defer harness.free_arena(work_backing)
+
+	exports := sqlite_exports(loaded)
+	database, _ := memory.arena_allocate_bytes(&work_arena, 64 << 10, 8)
+
+	answer, _, error := sqlite_open(exports, Sqlite_Open_Options{fresh = 2}, database)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Value, 1, SQLITE_OPERATION_OPEN)
+	_ = harness.expect_val(t, error.value, i64(2))
+	answer, _, error = sqlite_open(exports, Sqlite_Open_Options{read_only = 3}, database)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Value, 1, SQLITE_OPERATION_OPEN)
+	answer, _, error = sqlite_open(exports, Sqlite_Open_Options{fresh = 1, read_only = 1}, database)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Value, 1, SQLITE_OPERATION_OPEN)
+	answer, _, error = sqlite_open(exports, Sqlite_Open_Options{fresh = 1, page_size = 1024}, database)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Not_Multiple, 1, SQLITE_OPERATION_OPEN)
+	_ = harness.expect_val(t, error.limit, i64(4096))
+	answer, _, error = sqlite_open(exports, Sqlite_Open_Options{fresh = 1, page_size = 8192}, database)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Out_Of_Range, 1, SQLITE_OPERATION_OPEN)
+	answer, _, error = sqlite_open(exports, Sqlite_Open_Options{fresh = 1, heap_bytes = 1024}, database)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Too_Small, 1, SQLITE_OPERATION_OPEN)
+	_ = harness.expect_val(t, error.limit, i64(64 << 10))
+	answer, _, error = sqlite_open(exports, Sqlite_Open_Options{fresh = 1, heap_bytes = 8 << 20}, database)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Too_Long, 1, SQLITE_OPERATION_OPEN)
+	_ = harness.expect_val(t, error.limit, i64(4 << 20))
+	answer, _, error = sqlite_open(exports, Sqlite_Open_Options{fresh = 1}, database[:1024])
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Too_Small, 2, SQLITE_OPERATION_OPEN)
+	_ = harness.expect_val(t, error.value, i64(1024))
+	_ = harness.expect_val(t, error.limit, i64(4096))
+	answer, _, error = sqlite_open(exports, Sqlite_Open_Options{fresh = 1, database_bytes = 4096}, database)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Value, 1, SQLITE_OPERATION_OPEN)
+	answer, _, error = sqlite_open(exports, Sqlite_Open_Options{database_bytes = 128 << 10}, database)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Out_Of_Range, 1, SQLITE_OPERATION_OPEN)
+	_ = harness.expect_val(t, error.limit, i64(64 << 10))
+
+	options := Sqlite_Open_Options{fresh = 1}
+	database_place := harness.place_read(database)
+	empty_info: [1]Sqlite_Session_Info
+	no_info := harness.place_of_records(empty_info[:0])
+	answer = sqlite_call_open(exports, &options, &database_place, &no_info, &error)
+	_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Too_Small, 3, SQLITE_OPERATION_OPEN)
+	_ = harness.expect_val(t, error.limit, i64(1))
+	_, info := sqlite_info(exports)
+	_ = harness.expect_val(t, info.open, u8(0))
+
+	damaged, _ := memory.arena_allocate_bytes(&work_arena, 8192, 8)
+	for i in 0 ..< len(damaged) {
+		damaged[i] = u8((i * 37 + 13) & 0xFF)
+	}
+	answer, _, error = sqlite_open(exports, Sqlite_Open_Options{database_bytes = 8192}, damaged)
+	_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 2, SQLITE_OPERATION_OPEN)
+	_ = harness.expect_val(t, error.found, i64(Sqlite_Result_Code.Not_A_Db))
+	_, info = sqlite_info(exports)
+	_ = harness.expect_val(t, info.open, u8(0))
+
+	answer, info, error = sqlite_open(exports, Sqlite_Open_Options{fresh = 1, page_size = 4096}, database)
+	if harness.expect_val(t, answer.outcome, call_outcome.Call_Outcome.Succeeded) {
+		_ = harness.expect_val(t, info.open, u8(1))
+		_ = harness.expect_val(t, info.page_size, u32(4096))
+		_ = harness.expect_val(t, info.read_only, u8(0))
+		answer, _, error = sqlite_open(exports, Sqlite_Open_Options{fresh = 1}, database)
+		_ = harness.expect_refusal(t, answer, error, .Wrong_State, .State, 0, SQLITE_OPERATION_OPEN)
+		closed, _ := sqlite_close(exports, database)
+		_ = harness.expect_val(t, closed.outcome, call_outcome.Call_Outcome.Succeeded)
+	}
+}
+
+sqlite_refuses_bad_sql_and_small_outputs :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Sqlite)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(8 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate sqlite work arena") do return
+	defer harness.free_arena(work_backing)
+
+	exports := sqlite_exports(loaded)
+	database, _ := memory.arena_allocate_bytes(&work_arena, 1 << 20, 8)
+	buffers := sqlite_buffers_make(&work_arena)
+	opened, _, _ := sqlite_open(exports, Sqlite_Open_Options{fresh = 1}, database)
+	if !harness.expect_val(t, opened.outcome, call_outcome.Call_Outcome.Succeeded) do return
+
+	created := sqlite_execute(exports, "CREATE TABLE note(id INTEGER PRIMARY KEY, body TEXT);", database, buffers)
+	_ = sqlite_expect_success(t, created)
+
+	result := sqlite_execute(exports, "", database, buffers)
+	_ = harness.expect_refusal(t, result.answer, result.error, .Argument_Refused, .Empty, 1, SQLITE_OPERATION_EXECUTE)
+	result = sqlite_execute(exports, "  -- nothing\n ; /* still nothing */ ", database, buffers)
+	_ = harness.expect_refusal(t, result.answer, result.error, .Argument_Refused, .Empty, 1, SQLITE_OPERATION_EXECUTE)
+	_ = harness.expect_val(t, result.summary_count, u64(0))
+
+	result = sqlite_execute(exports, "SELECT 1;\x00DROP TABLE note;", database, buffers)
+	_ = harness.expect_refusal(t, result.answer, result.error, .Argument_Refused, .Bad_Value, 1, SQLITE_OPERATION_EXECUTE)
+	_ = harness.expect_val(t, result.error.value, i64(9))
+
+	result = sqlite_execute(exports, "SELECT 1;", database[:int(created.summary.database_bytes) - 1], buffers)
+	_ = harness.expect_refusal(t, result.answer, result.error, .Argument_Refused, .Too_Small, 2, SQLITE_OPERATION_EXECUTE)
+	_ = harness.expect_val(t, result.error.limit, i64(created.summary.database_bytes))
+
+	wide := strings.builder_make(&work_arena)
+	_ = strings.builder_append_string(&wide, "WITH r(v) AS (VALUES (100), (200)) SELECT ")
+	for column in 0 ..< 65 {
+		if column > 0 do _ = strings.builder_append_string(&wide, ", ")
+		_ = strings.builder_append_string(&wide, "v + ")
+		_ = strings.builder_append_int(&wide, i64(column))
+		_ = strings.builder_append_string(&wide, " AS c")
+		_ = strings.builder_append_int(&wide, i64(column))
+	}
+	_ = strings.builder_append_string(&wide, " FROM r ORDER BY v;")
+	wide_sql := strings.builder_to_string(&wide)
+
+	narrow := buffers
+	narrow.columns = buffers.columns[:64]
+	result = sqlite_execute(exports, wide_sql, database, narrow)
+	_ = harness.expect_refusal(t, result.answer, result.error, .Budget_Or_Capacity_Exhausted, .Too_Small, 3, SQLITE_OPERATION_EXECUTE)
+	_ = harness.expect_val(t, result.error.value, i64(64))
+	_ = harness.expect_val(t, result.error.limit, i64(65))
+	_ = harness.expect_val(t, len(result.columns), 0)
+	_ = harness.expect_val(t, len(result.cells), 0)
+
+	narrow.columns = buffers.columns[:65]
+	result = sqlite_execute(exports, wide_sql, database, narrow)
+	if sqlite_expect_success(t, result) {
+		_ = harness.expect_val(t, result.summary.column_count, u32(65))
+		_ = harness.expect_val(t, result.summary.row_count, u32(2))
+		_ = harness.expect_val(t, len(result.columns), 65)
+		_ = harness.expect_val(t, len(result.cells), 130)
+		_ = harness.expect_val(t, result.cells[0].integer_or_bits, i64(100))
+		_ = harness.expect_val(t, result.cells[64].integer_or_bits, i64(164))
+		_ = harness.expect_val(t, result.cells[65].row_index, u32(1))
+		_ = harness.expect_val(t, result.cells[65].column_index, u32(0))
+		_ = harness.expect_val(t, result.cells[65].integer_or_bits, i64(200))
+	}
+
+	small := buffers
+	small.cells = buffers.cells[:5]
+	result = sqlite_execute(exports, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10) SELECT i, i * 10 FROM n;", database, small)
+	_ = harness.expect_refusal(t, result.answer, result.error, .Budget_Or_Capacity_Exhausted, .Too_Small, 4, SQLITE_OPERATION_EXECUTE)
+	_ = harness.expect_val(t, result.error.value, i64(5))
+	_ = harness.expect_val(t, result.error.limit, i64(20))
+	_ = harness.expect_val(t, len(result.cells), 0)
+	_ = harness.expect_val(t, len(result.columns), 0)
+
+	small = buffers
+	small.payload = buffers.payload[:3]
+	result = sqlite_execute(exports, "SELECT 'abcdef', X'0102';", database, small)
+	_ = harness.expect_refusal(t, result.answer, result.error, .Budget_Or_Capacity_Exhausted, .Too_Small, 5, SQLITE_OPERATION_EXECUTE)
+	_ = harness.expect_val(t, result.error.value, i64(3))
+	_ = harness.expect_val(t, result.error.limit, i64(8))
+	_ = harness.expect_val(t, len(result.payload), 0)
+
+	small = buffers
+	small.cells = buffers.cells[:0]
+	result = sqlite_execute(exports, "INSERT INTO note(body) VALUES ('kept?') RETURNING id;", database, small)
+	_ = harness.expect_refusal(t, result.answer, result.error, .Budget_Or_Capacity_Exhausted, .Too_Small, 4, SQLITE_OPERATION_EXECUTE)
+	result = sqlite_execute(exports, "SELECT count(*) FROM note;", database, buffers)
+	if sqlite_expect_success(t, result) {
+		_ = harness.expect_val(t, result.cells[0].integer_or_bits, i64(0))
+	}
+
+	{
+		error: errors.Error_Record
+		text := harness.text_of("SELECT 1;")
+		database_place := harness.place_read(database)
+		columns := harness.place_of_records(buffers.columns)
+		cells := harness.place_of_records(buffers.cells)
+		payload := harness.place_append(buffers.payload)
+		diagnostic := harness.place_append(buffers.diagnostic)
+		empty_summary: [1]Sqlite_Query_Summary
+		summary := harness.place_of_records(empty_summary[:0])
+		answer := sqlite_call_execute(exports, &text, &database_place, &columns, &cells, &payload, &diagnostic, &summary, &error)
+		_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Too_Small, 7, SQLITE_OPERATION_EXECUTE)
+		_ = harness.expect_val(t, columns.count, u64(0))
+		empty_info: [1]Sqlite_Session_Info
+		info := harness.place_of_records(empty_info[:0])
+		answer = sqlite_call_info(exports, &info, &error)
+		_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Too_Small, 1, SQLITE_OPERATION_INFO)
+	}
+
+	result = sqlite_execute(exports, "SELEC 1;", database, buffers)
+	_ = harness.expect_refusal(t, result.answer, result.error, .Argument_Refused, .Bad_Value, 1, SQLITE_OPERATION_EXECUTE)
+	_ = harness.expect_val(t, result.error.found, i64(Sqlite_Result_Code.Error))
+	_ = harness.expect_val(t, result.error.value, i64(0))
+	_ = harness.expect_val(t, result.error.limit, i64(8))
+	_ = harness.expect_msg(t, strings.contains(result.diagnostic, "syntax error"), "diagnostic names syntax error")
+	{
+		error: errors.Error_Record
+		tiny: [4]u8
+		place := harness.place_append(tiny[:])
+		answer := sqlite_call_last_diagnostic(exports, &place, &error)
+		_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Too_Small, 1, SQLITE_OPERATION_LAST_DIAGNOSTIC)
+		_ = harness.expect_val(t, error.value, i64(4))
+		_ = harness.expect_val(t, error.limit, i64(len(result.diagnostic)))
+		_ = harness.expect_val(t, place.count, u64(0))
+	}
+	small = buffers
+	small.diagnostic = buffers.diagnostic[:4]
+	result = sqlite_execute(exports, "SELEC 1;", database, small)
+	_ = harness.expect_refusal(t, result.answer, result.error, .Argument_Refused, .Bad_Value, 1, SQLITE_OPERATION_EXECUTE)
+	_ = harness.expect_val(t, result.diagnostic, "")
+
+	sqlite_expect_integrity(t, exports, database, buffers)
+	closed, _ := sqlite_close(exports, database)
+	_ = harness.expect_val(t, closed.outcome, call_outcome.Call_Outcome.Succeeded)
+}
+
+sqlite_runs_typed_queries_and_reopens_over_synced_bytes :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Sqlite)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(16 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate sqlite work arena") do return
+	defer harness.free_arena(work_backing)
+
+	exports := sqlite_exports(loaded)
+	database, _ := memory.arena_allocate_bytes(&work_arena, 4 << 20, 8)
+	store, _ := memory.arena_allocate_bytes(&work_arena, 4 << 20, 8)
+	store_len := 0
+	buffers := sqlite_buffers_make(&work_arena)
+
+	opened, _, _ := sqlite_open(exports, Sqlite_Open_Options{fresh = 1, page_size = 4096}, database)
+	if !harness.expect_val(t, opened.outcome, call_outcome.Call_Outcome.Succeeded) do return
+
+	result := sqlite_execute(exports, "CREATE TABLE typed(id INTEGER PRIMARY KEY, label TEXT, score REAL, raw BLOB, note TEXT);", database, buffers)
+	_ = sqlite_expect_success(t, result)
+	_ = harness.expect_msg(t, result.summary.dirty_pages > 0, "CREATE TABLE dirties pages")
+	_ = harness.expect_val(t, result.summary.has_rows, u8(0))
+	sqlite_sync(t, &work_arena, exports, database, store, &store_len, result.summary.database_bytes)
+
+	result = sqlite_execute(exports, "INSERT INTO typed(id, label, score, raw, note) VALUES (1, 'a|b\nc\"d''e é', -12.75, X'000102FF7F', NULL), (2, '', 0.0, X'', 'ok');", database, buffers)
+	_ = sqlite_expect_success(t, result)
+	_ = harness.expect_val(t, result.summary.changes, i64(2))
+
+	result = sqlite_execute(exports, "SELECT id, label, score, raw, note, 1 AS very_long_column_name_that_definitely_exceeds_sixty_four_utf8_bytes_for_truncation_test FROM typed ORDER BY id;", database, buffers)
+	if sqlite_expect_success(t, result) && harness.expect_val(t, len(result.cells), 12) {
+		_ = harness.expect_val(t, result.answer.value, i64(2))
+		_ = harness.expect_val(t, result.summary.column_count, u32(6))
+		_ = harness.expect_val(t, result.summary.row_count, u32(2))
+		_ = harness.expect_val(t, result.summary.has_rows, u8(1))
+		_ = harness.expect_val(t, len(result.columns), 6)
+		_ = harness.expect_val(t, result.columns[0].declared_kind, Sqlite_Value_Kind.Integer)
+		_ = harness.expect_val(t, result.columns[1].declared_kind, Sqlite_Value_Kind.Text)
+		_ = harness.expect_val(t, result.columns[2].declared_kind, Sqlite_Value_Kind.Real_Bits)
+		_ = harness.expect_val(t, result.columns[3].declared_kind, Sqlite_Value_Kind.Blob)
+		_ = harness.expect_val(t, string(result.columns[1].name[:result.columns[1].name_length]), "label")
+		_ = harness.expect_val(t, result.columns[5].name_length, u8(64))
+		_ = harness.expect_val(t, result.columns[5].name_truncated, u8(1))
+		_ = harness.expect_val(t, result.cells[0].value_kind, Sqlite_Value_Kind.Integer)
+		_ = harness.expect_val(t, result.cells[0].integer_or_bits, i64(1))
+		_ = harness.expect_val(t, result.cells[1].value_kind, Sqlite_Value_Kind.Text)
+		_ = harness.expect_val(t, sqlite_cell_text(result.cells[1], result.payload), "a|b\nc\"d'e é")
+		_ = harness.expect_val(t, result.cells[2].value_kind, Sqlite_Value_Kind.Real_Bits)
+		_ = harness.expect_val(t, sqlite_cell_real(result.cells[2]), -12.75)
+		_ = harness.expect_val(t, result.cells[3].value_kind, Sqlite_Value_Kind.Blob)
+		_ = harness.expect_val(t, result.cells[3].integer_or_bits, i64(5))
+		blob := result.payload[result.cells[3].payload_offset : result.cells[3].payload_offset + result.cells[3].payload_length]
+		exp_blob := [5]u8{0x00, 0x01, 0x02, 0xFF, 0x7F}
+		_ = harness.expect_msg(t, memory.bytes_equal(blob, exp_blob[:]), "blob matches")
+		_ = harness.expect_val(t, result.cells[4].value_kind, Sqlite_Value_Kind.Null)
+		_ = harness.expect_val(t, result.cells[7].value_kind, Sqlite_Value_Kind.Text)
+		_ = harness.expect_val(t, result.cells[7].payload_length, u32(0))
+		_ = harness.expect_val(t, result.cells[9].value_kind, Sqlite_Value_Kind.Blob)
+		_ = harness.expect_val(t, result.cells[9].integer_or_bits, i64(0))
+		_ = harness.expect_val(t, sqlite_cell_text(result.cells[10], result.payload), "ok")
+	}
+
+	{
+		hex := strings.builder_make(&work_arena)
+		expected, _ := memory.arena_allocate_bytes(&work_arena, 4096, 8)
+		_ = strings.builder_append_string(&hex, "INSERT INTO typed(id, raw) VALUES (3, X'")
+		for index in 0 ..< len(expected) {
+			val := u8((index * 7 + index / 256) & 0xFF)
+			expected[index] = val
+			_ = strings.builder_append_hex(&hex, u64(val), true, 2)
+		}
+		_ = strings.builder_append_string(&hex, "');")
+		_ = sqlite_expect_success(t, sqlite_execute(exports, strings.builder_to_string(&hex), database, buffers))
+		result = sqlite_execute(exports, "SELECT raw, length(raw) FROM typed WHERE id = 3;", database, buffers)
+		if sqlite_expect_success(t, result) && harness.expect_val(t, len(result.cells), 2) {
+			_ = harness.expect_val(t, result.cells[0].payload_length, u32(4096))
+			got_blob := result.payload[result.cells[0].payload_offset : result.cells[0].payload_offset + result.cells[0].payload_length]
+			_ = harness.expect_msg(t, memory.bytes_equal(got_blob, expected), "blob of 4096 bytes intact")
+			_ = harness.expect_val(t, result.cells[1].integer_or_bits, i64(4096))
+		}
+	}
+
+	result = sqlite_execute(exports, "SELECT 111 AS a; SELECT 222 AS b, 'second' AS c;", database, buffers)
+	if sqlite_expect_success(t, result) && harness.expect_val(t, len(result.cells), 2) {
+		_ = harness.expect_val(t, result.summary.column_count, u32(2))
+		_ = harness.expect_val(t, result.summary.row_count, u32(1))
+		_ = harness.expect_val(t, result.cells[0].integer_or_bits, i64(222))
+		_ = harness.expect_val(t, sqlite_cell_text(result.cells[1], result.payload), "second")
+	}
+
+	sqlite_sync(t, &work_arena, exports, database, store, &store_len, result.summary.database_bytes)
+	bad_sql := "UPDATE typed SET label = 'SHOULD_ROLLBACK' WHERE id = 1;\nSELEC broken;"
+	result = sqlite_execute(exports, bad_sql, database, buffers)
+	_ = harness.expect_refusal(t, result.answer, result.error, .Argument_Refused, .Bad_Value, 1, SQLITE_OPERATION_EXECUTE)
+	_ = harness.expect_val(t, result.error.value, i64(strings.index_string(bad_sql, "SELEC")))
+	_ = harness.expect_val(t, result.error.limit, i64(len(bad_sql)))
+	_ = harness.expect_msg(t, strings.contains(result.diagnostic, "syntax error"), "diagnostic names syntax error")
+	{
+		error: errors.Error_Record
+		text: [512]u8
+		place := harness.place_append(text[:])
+		answer := sqlite_call_last_diagnostic(exports, &place, &error)
+		_ = harness.expect_val(t, answer.outcome, call_outcome.Call_Outcome.Succeeded)
+		_ = harness.expect_val(t, answer.value, i64(place.count))
+		_ = harness.expect_val(t, string(text[:place.count]), result.diagnostic)
+	}
+	result = sqlite_execute(exports, "SELECT label FROM typed WHERE id = 1;", database, buffers)
+	if sqlite_expect_success(t, result) {
+		_ = harness.expect_val(t, sqlite_cell_text(result.cells[0], result.payload), "a|b\nc\"d'e é")
+	}
+
+	result = sqlite_execute(exports, "BEGIN; INSERT INTO typed(id) VALUES (50); SELEC;", database, buffers)
+	_ = harness.expect_refusal(t, result.answer, result.error, .Argument_Refused, .Bad_Value, 1, SQLITE_OPERATION_EXECUTE)
+	result = sqlite_execute(exports, "SELECT count(*) FROM typed WHERE id = 50;", database, buffers)
+	if sqlite_expect_success(t, result) {
+		_ = harness.expect_val(t, result.cells[0].integer_or_bits, i64(0))
+	}
+
+	result = sqlite_execute(exports, "INSERT INTO typed(id) VALUES (60); PRAGMA user_version = 7; SELEC;", database, buffers)
+	_ = harness.expect_refusal(t, result.answer, result.error, .Stopped_After_A_Partial_Change, .Bad_Value, 1, SQLITE_OPERATION_EXECUTE)
+	result = sqlite_execute(exports, "DELETE FROM typed WHERE id = 60;", database, buffers)
+	if sqlite_expect_success(t, result) {
+		_ = harness.expect_val(t, result.summary.changes, i64(1))
+	}
+
+	result = sqlite_execute(exports, "INSERT INTO typed(id, label, score, raw, note) VALUES (99, 'sp', 1.0, X'', NULL); SAVEPOINT user_sp; DELETE FROM typed WHERE id = 99; RELEASE user_sp;", database, buffers)
+	_ = sqlite_expect_success(t, result)
+
+	result = sqlite_execute(exports, "CREATE TABLE item(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, amount INTEGER); BEGIN; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10000) INSERT INTO item(id, name, amount) SELECT i, 'item-' || i, i * 3 FROM n; COMMIT;", database, buffers)
+	_ = sqlite_expect_success(t, result)
+	_ = harness.expect_val(t, result.summary.changes, i64(10000))
+	size_before_vacuum := result.summary.database_bytes
+	_ = harness.expect_msg(t, size_before_vacuum > 64 << 10, "10000 rows exceed 64 KiB")
+	sqlite_sync(t, &work_arena, exports, database, store, &store_len, size_before_vacuum)
+
+	result = sqlite_execute(exports, "SELECT count(*) AS rows, sum(amount), max(name) FROM item;", database, buffers)
+	if sqlite_expect_success(t, result) && harness.expect_val(t, len(result.cells), 3) {
+		_ = harness.expect_val(t, string(result.columns[0].name[:result.columns[0].name_length]), "rows")
+		_ = harness.expect_val(t, result.cells[0].integer_or_bits, i64(10000))
+		_ = harness.expect_val(t, result.cells[1].integer_or_bits, i64(3 * 50005000))
+		_ = harness.expect_val(t, sqlite_cell_text(result.cells[2], result.payload), "item-9999")
+	}
+
+	result = sqlite_execute(exports, "SELECT id, name, amount FROM item ORDER BY id;", database, buffers)
+	_ = harness.expect_refusal(t, result.answer, result.error, .Budget_Or_Capacity_Exhausted, .Too_Small, 4, SQLITE_OPERATION_EXECUTE)
+	_ = harness.expect_val(t, result.error.limit, i64(30000))
+
+	result = sqlite_execute(exports, "UPDATE item SET amount = amount + 1 WHERE id <= 10;", database, buffers)
+	_ = sqlite_expect_success(t, result)
+	_ = harness.expect_val(t, result.summary.changes, i64(10))
+	result = sqlite_execute(exports, "DELETE FROM item WHERE id > 100;", database, buffers)
+	_ = sqlite_expect_success(t, result)
+	_ = harness.expect_val(t, result.summary.changes, i64(9900))
+	result = sqlite_execute(exports, "VACUUM;", database, buffers)
+	_ = sqlite_expect_success(t, result)
+	size_after_vacuum := result.summary.database_bytes
+	_ = harness.expect_msg(t, size_after_vacuum > 0 && size_after_vacuum < size_before_vacuum / 2, "VACUUM shrank database")
+	sqlite_sync(t, &work_arena, exports, database, store, &store_len, size_after_vacuum)
+	sqlite_expect_integrity(t, exports, database, buffers)
+	closed, _ := sqlite_close(exports, database)
+	_ = harness.expect_val(t, closed.outcome, call_outcome.Call_Outcome.Succeeded)
+
+	reopened, _ := memory.arena_allocate_bytes(&work_arena, 256 << 10, 8)
+	if !harness.expect_msg(t, store_len <= len(reopened), "synced database fits 256 KiB") do return
+	_ = memory.bytes_copy(reopened[:store_len], store[:store_len])
+	answer, info, _ := sqlite_open(exports, Sqlite_Open_Options{read_only = 1, database_bytes = u64(store_len)}, reopened)
+	if harness.expect_val(t, answer.outcome, call_outcome.Call_Outcome.Succeeded) {
+		_ = harness.expect_val(t, info.read_only, u8(1))
+		_ = harness.expect_val(t, info.dirty_pages, u64(0))
+		_ = harness.expect_val(t, info.database_bytes, u64(store_len))
+		sqlite_expect_integrity(t, exports, reopened, buffers)
+		result = sqlite_execute(exports, "SELECT count(*), sum(amount) FROM item;", reopened, buffers)
+		if sqlite_expect_success(t, result) {
+			_ = harness.expect_val(t, result.cells[0].integer_or_bits, i64(100))
+			_ = harness.expect_val(t, result.cells[1].integer_or_bits, i64(3 * 5050 + 10))
+		}
+		result = sqlite_execute(exports, "INSERT INTO item(name, amount) VALUES ('ro', 1);", reopened, buffers)
+		_ = harness.expect_refusal(t, result.answer, result.error, .Grant_Or_Right_Missing, .No_Grant, 1, SQLITE_OPERATION_EXECUTE)
+		_ = harness.expect_val(t, result.error.found, i64(Sqlite_Result_Code.Readonly))
+		closed, _ = sqlite_close(exports, reopened)
+		_ = harness.expect_val(t, closed.outcome, call_outcome.Call_Outcome.Succeeded)
+	}
+	answer, info, _ = sqlite_open(exports, Sqlite_Open_Options{database_bytes = u64(store_len)}, reopened)
+	if harness.expect_val(t, answer.outcome, call_outcome.Call_Outcome.Succeeded) {
+		_ = harness.expect_val(t, info.dirty_pages, u64(0))
+		result = sqlite_execute(exports, "INSERT INTO item(name, amount) VALUES ('after-reopen', 1); SELECT count(*) FROM item;", reopened, buffers)
+		if sqlite_expect_success(t, result) {
+			_ = harness.expect_val(t, result.cells[0].integer_or_bits, i64(101))
+			_ = harness.expect_msg(t, result.summary.dirty_pages > 0, "insert dirties pages")
+		}
+		sqlite_expect_integrity(t, exports, reopened, buffers)
+		closed, _ = sqlite_close(exports, reopened)
+		_ = harness.expect_val(t, closed.outcome, call_outcome.Call_Outcome.Succeeded)
+	}
+	v := [2]format.Value{format.value(size_before_vacuum), format.value(size_after_vacuum)}
+	harness.print_line(harness.fmt_text(&work_arena, "sqlite: {} bytes before VACUUM, {} bytes after", v[:]))
+}
+
+sqlite_refuses_a_query_past_its_heap :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Sqlite)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(4 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate sqlite work arena") do return
+	defer harness.free_arena(work_backing)
+
+	exports := sqlite_exports(loaded)
+	buffers := sqlite_buffers_make(&work_arena)
+	database, _ := memory.arena_allocate_bytes(&work_arena, 64 << 10, 8)
+	opened, _, _ := sqlite_open(exports, Sqlite_Open_Options{fresh = 1, heap_bytes = 64 << 10}, database)
+	if !harness.expect_val(t, opened.outcome, call_outcome.Call_Outcome.Succeeded) do return
+
+	result := sqlite_execute(exports, "WITH RECURSIVE n(i, s) AS (SELECT 1, printf('%01000d', 1) UNION ALL SELECT i + 1, s || printf('%01000d', i) FROM n WHERE i < 500) SELECT sum(length(s)) FROM n;", database, buffers)
+	_ = harness.expect_refusal(t, result.answer, result.error, .Budget_Or_Capacity_Exhausted, .Full, 0, SQLITE_OPERATION_EXECUTE)
+	_ = harness.expect_val(t, result.error.value, i64(64 << 10))
+	result = sqlite_execute(exports, "SELECT 40 + 2;", database, buffers)
+	if sqlite_expect_success(t, result) {
+		_ = harness.expect_val(t, result.cells[0].integer_or_bits, i64(42))
+	}
+	closed, _ := sqlite_close(exports, database)
+	_ = harness.expect_val(t, closed.outcome, call_outcome.Call_Outcome.Succeeded)
+}
+
+sqlite_grows_the_database_place_between_calls :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Sqlite)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(4 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate sqlite work arena") do return
+	defer harness.free_arena(work_backing)
+
+	exports := sqlite_exports(loaded)
+	buffers := sqlite_buffers_make(&work_arena)
+	small, _ := memory.arena_allocate_bytes(&work_arena, 12 << 10, 8)
+	opened, _, _ := sqlite_open(exports, Sqlite_Open_Options{fresh = 1}, small)
+	if !harness.expect_val(t, opened.outcome, call_outcome.Call_Outcome.Succeeded) do return
+
+	_ = sqlite_expect_success(t, sqlite_execute(exports, "CREATE TABLE big(x TEXT);", small, buffers))
+	insert := "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200) INSERT INTO big(x) SELECT printf('%0200d', i) FROM n;"
+	result := sqlite_execute(exports, insert, small, buffers)
+	_ = harness.expect_refusal(t, result.answer, result.error, .Budget_Or_Capacity_Exhausted, .Full, 2, SQLITE_OPERATION_EXECUTE)
+	_ = harness.expect_val(t, result.error.value, i64(12 << 10))
+	_ = harness.expect_val(t, result.error.found, i64(Sqlite_Result_Code.Full))
+
+	large, _ := memory.arena_allocate_bytes(&work_arena, 256 << 10, 8)
+	_ = memory.bytes_copy(large[:len(small)], small)
+	result = sqlite_execute(exports, insert, large, buffers)
+	if sqlite_expect_success(t, result) {
+		_ = harness.expect_val(t, result.summary.changes, i64(200))
+		_ = harness.expect_msg(t, result.summary.database_bytes > 12 << 10, "database grew past first place")
+	}
+	sqlite_expect_integrity(t, exports, large, buffers)
+	closed, _ := sqlite_close(exports, large)
+	_ = harness.expect_val(t, closed.outcome, call_outcome.Call_Outcome.Succeeded)
+}
+
+// Fast layout sanity check runnable under `formula test tests/`.
+// run: run_sqlite_unit_tests() == 0
+run_sqlite_unit_tests :: proc() -> int {
+	if size_of(Sqlite_Open_Options) != 32 do return 1
+	if size_of(Sqlite_Session_Info) != 32 do return 2
+	if size_of(Sqlite_Column_Row) != 72 do return 3
+	if size_of(Sqlite_Cell_Row) != 32 do return 4
+	if size_of(Sqlite_Query_Summary) != 40 do return 5
+	if size_of(Sqlite_Dirty_Range_Row) != 16 do return 6
+	return 0
+}

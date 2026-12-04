@@ -1,0 +1,302 @@
+// The test of the module of zstd: the edges and the refusals first, then
+// round trips of real content, and frames read by the zstd of the host.
+module lexpkgs_tests
+
+import "formula:format"
+import "formula:linux"
+import "formula:memory"
+import "formula:os"
+import "formula:strings"
+import "formula:testing"
+import harness "harness.fm"
+import "modus:contract/call_outcome"
+import "modus:contract/errors"
+import module "modus:contract/module"
+
+// The codes of zstd that the test reads: the values of zstd_errors.h.
+Zstd_Error :: enum i64 {
+	Prefix_Unknown        = 10,
+	Checksum_Wrong        = 22,
+	Memory_Allocation     = 64,
+	Destination_Too_Small = 70,
+	Source_Size_Wrong     = 72,
+}
+
+Zstd_Frame_Info :: struct {
+	content_bytes:      u64,
+	has_checksum:       u8,
+	content_size_known: u8,
+	reserved:           [6]u8,
+}
+#assert(size_of(Zstd_Frame_Info) == 16)
+
+Zstd_Exports :: struct {
+	compress:       rawptr,
+	decompress:     rawptr,
+	compress_bound: rawptr,
+	frame_info:     rawptr,
+	version_number: proc "c" () -> i64,
+}
+
+zstd_exports :: proc(loaded: harness.Loaded_Module) -> Zstd_Exports {
+	return Zstd_Exports{
+		compress       = harness.export_of(loaded, "zstd_compress"),
+		decompress     = harness.export_of(loaded, "zstd_decompress"),
+		compress_bound = harness.export_of(loaded, "zstd_compress_bound"),
+		frame_info     = harness.export_of(loaded, "zstd_frame_info"),
+		version_number = transmute(proc "c" () -> i64)harness.export_of(loaded, "zstd_version_number"),
+	}
+}
+
+zstd_call_compress :: proc(exports: Zstd_Exports, content, frame: ^module.Table_Place, level: i64, arena: ^module.Table_Place, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.compress, harness.ptr_arg(content), harness.ptr_arg(frame), u64(level), harness.ptr_arg(arena), harness.ptr_arg(error))
+}
+
+zstd_call_decompress :: proc(exports: Zstd_Exports, frame, content, arena: ^module.Table_Place, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.decompress, harness.ptr_arg(frame), harness.ptr_arg(content), harness.ptr_arg(arena), harness.ptr_arg(error))
+}
+
+zstd_call_compress_bound :: proc(exports: Zstd_Exports, count: i64, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.compress_bound, u64(count), harness.ptr_arg(error))
+}
+
+zstd_call_frame_info :: proc(exports: Zstd_Exports, frame, info: ^module.Table_Place, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.frame_info, harness.ptr_arg(frame), harness.ptr_arg(info), harness.ptr_arg(error))
+}
+
+// Plan value: the arena of a context of level 19 over content of 1 MiB.
+ZSTD_TEST_ARENA_BYTES :: 192 << 20
+
+zstd_compress_bytes :: proc(
+	mem_arena: ^memory.Arena,
+	exports: Zstd_Exports,
+	content: []u8,
+	level: i64,
+	zstd_arena: []u8,
+) -> (frame: []u8, answer: harness.Answer, error: errors.Error_Record) {
+	bound := zstd_call_compress_bound(exports, i64(len(content)), &error)
+	buf, _ := memory.arena_allocate_bytes(mem_arena, int(bound.value), 8)
+	frame = buf
+	content_place := harness.place_read(content)
+	frame_place := harness.place_append(frame)
+	arena_place := harness.place_read(zstd_arena)
+	answer = zstd_call_compress(exports, &content_place, &frame_place, level, &arena_place, &error)
+	if answer.outcome == .Succeeded {
+		frame = frame[:frame_place.count]
+	}
+	return
+}
+
+zstd_decompress_bytes :: proc(
+	mem_arena: ^memory.Arena,
+	exports: Zstd_Exports,
+	frame: []u8,
+	capacity: int,
+	zstd_arena: []u8,
+) -> (content: []u8, answer: harness.Answer, error: errors.Error_Record) {
+	buf, _ := memory.arena_allocate_bytes(mem_arena, capacity, 8)
+	content = buf
+	frame_place := harness.place_read(frame)
+	content_place := harness.place_append(content)
+	arena_place := harness.place_read(zstd_arena)
+	answer = zstd_call_decompress(exports, &frame_place, &content_place, &arena_place, &error)
+	if answer.outcome == .Succeeded {
+		content = content[:content_place.count]
+	}
+	return
+}
+
+zstd_builds_freestanding :: proc(t: ^testing.T) {
+	harness.expect_freestanding(t, .Zstd)
+}
+
+zstd_refuses_bad_arguments :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Zstd)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(4 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate zstd work arena") do return
+	defer harness.free_arena(work_backing)
+
+	zstd_arena, z_ok := os.memory_allocate(64 << 20)
+	if !harness.expect_msg(t, z_ok, "allocate zstd arena") do return
+	defer _ = os.memory_free(zstd_arena)
+
+	exports := zstd_exports(loaded)
+	compress := harness.export_number(loaded, "zstd_compress")
+	decompress := harness.export_number(loaded, "zstd_decompress")
+	content := transmute([]u8)string("modus compresses with the zstd of others")
+	frame, _ := memory.arena_allocate_bytes(&work_arena, 256, 8)
+
+	// An arena of no byte, and an arena too small for a context.
+	error: errors.Error_Record
+	content_place := harness.place_read(content)
+	frame_place := harness.place_append(frame)
+	empty_arena := harness.place_read(zstd_arena[:0])
+	answer := zstd_call_compress(exports, &content_place, &frame_place, 3, &empty_arena, &error)
+	_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Full, 4, compress)
+	small_arena := harness.place_read(zstd_arena[:4096])
+	answer = zstd_call_compress(exports, &content_place, &frame_place, 3, &small_arena, &error)
+	_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Full, 4, compress)
+	_ = harness.expect_val(t, error.value, i64(4096))
+	_ = harness.expect_val(t, frame_place.count, u64(0))
+
+	// A level out of range.
+	arena_place := harness.place_read(zstd_arena)
+	answer = zstd_call_compress(exports, &content_place, &frame_place, 23, &arena_place, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Out_Of_Range, 3, compress)
+	_ = harness.expect_val(t, error.value, i64(23))
+	_ = harness.expect_val(t, error.limit, i64(22))
+
+	// An output too small: no byte is written, and the record names the bound.
+	tiny := harness.place_append(frame[:8])
+	answer = zstd_call_compress(exports, &content_place, &tiny, 3, &arena_place, &error)
+	_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Too_Small, 2, compress)
+	_ = harness.expect_val(t, error.value, i64(8))
+	_ = harness.expect_msg(t, error.limit >= i64(len(content)), "the record names the bytes that the frame needs")
+	_ = harness.expect_val(t, tiny.count, u64(0))
+
+	// A place with no address and a capacity names no memory.
+	no_memory := module.Table_Place{address = 0, count = 0, capacity = 16}
+	answer = zstd_call_compress(exports, &content_place, &no_memory, 3, &arena_place, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Address, 2, compress)
+
+	// An empty frame, a cut frame and a wrong magic number.
+	good, good_answer, _ := zstd_compress_bytes(&work_arena, exports, content, 3, zstd_arena)
+	_ = harness.expect_val(t, good_answer.outcome, call_outcome.Call_Outcome.Succeeded)
+	_, answer, error = zstd_decompress_bytes(&work_arena, exports, good[:0], 64, zstd_arena)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Empty, 1, decompress)
+	_, answer, error = zstd_decompress_bytes(&work_arena, exports, good[:3], 64, zstd_arena)
+	_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 1, decompress)
+	_ = harness.expect_val(t, error.found, i64(Zstd_Error.Source_Size_Wrong))
+
+	wrong, _ := memory.arena_allocate_bytes(&work_arena, len(good), 8)
+	_ = memory.bytes_copy(wrong, good)
+	wrong[0] ~= 0xFF
+	_, answer, error = zstd_decompress_bytes(&work_arena, exports, wrong, 64, zstd_arena)
+	_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 1, decompress)
+	_ = harness.expect_val(t, error.found, i64(Zstd_Error.Prefix_Unknown))
+
+	// An output too small for the content names the declared content size.
+	_, answer, error = zstd_decompress_bytes(&work_arena, exports, good, len(content) - 1, zstd_arena)
+	_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Too_Small, 2, decompress)
+	_ = harness.expect_val(t, error.limit, i64(len(content)))
+	_ = harness.expect_val(t, error.found, i64(Zstd_Error.Destination_Too_Small))
+
+	// A count past the largest content.
+	answer = zstd_call_compress_bound(exports, -1, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Out_Of_Range, 1, harness.export_number(loaded, "zstd_compress_bound"))
+}
+
+zstd_round_trips_real_content :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Zstd)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(64 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate zstd round-trip work arena") do return
+	defer harness.free_arena(work_backing)
+
+	zstd_arena, z_ok := os.memory_allocate(ZSTD_TEST_ARENA_BYTES)
+	if !harness.expect_msg(t, z_ok, "allocate zstd 192 MiB arena") do return
+	defer _ = os.memory_free(zstd_arena)
+
+	exports := zstd_exports(loaded)
+	_ = harness.expect_val(t, exports.version_number(), i64(10507))
+
+	generator := u64(0x5eed_2057)
+	random, _ := memory.arena_allocate_bytes(&work_arena, 300_000, 8)
+	for i in 0 ..< len(random) {
+		generator = generator * 6364136223846793005 + 1442695040888963407
+		random[i] = u8(generator >> 56)
+	}
+	builder := strings.builder_make(&work_arena)
+	for line in 0 ..< 20000 {
+		_ = strings.builder_append_string(&builder, "line ")
+		_ = strings.builder_append_int(&builder, i64(line))
+		_ = strings.builder_append_string(&builder, " of the record: the value is ")
+		_ = strings.builder_append_int(&builder, i64((line * 7919) % 1000))
+		_ = strings.builder_append_byte(&builder, '\n')
+	}
+	text := transmute([]u8)strings.builder_to_string(&builder)
+	repetitive, _ := memory.arena_allocate_bytes(&work_arena, 1 << 20, 8)
+	for i in 0 ..< len(repetitive) {
+		repetitive[i] = u8('a' + (i % 7))
+	}
+
+	Payload :: struct {
+		name:    string,
+		content: []u8,
+	}
+	payloads := [5]Payload{
+		{"empty", nil},
+		{"one byte", transmute([]u8)string("m")},
+		{"text", text},
+		{"repetitive", repetitive},
+		{"random", random},
+	}
+	levels := [5]i64{-5, 1, 3, 9, 19}
+	for payload in payloads {
+		for level in levels {
+			mark := memory.arena_mark(&work_arena)
+			frame, answer, error := zstd_compress_bytes(&work_arena, exports, payload.content, level, zstd_arena)
+			if !harness.expect_msg(t, answer.outcome == .Succeeded && answer.value == i64(len(frame)), payload.name) {
+				memory.arena_reset(&work_arena, mark)
+				continue
+			}
+			info: [1]Zstd_Frame_Info
+			frame_place := harness.place_read(frame)
+			info_place := harness.place_of_records(info[:])
+			info_answer := zstd_call_frame_info(exports, &frame_place, &info_place, &error)
+			_ = harness.expect_val(t, info_answer.value, i64(1))
+			_ = harness.expect_val(t, info[0].content_bytes, u64(len(payload.content)))
+			_ = harness.expect_val(t, info[0].has_checksum, u8(1))
+			_ = harness.expect_val(t, info[0].content_size_known, u8(1))
+			content, decompress_answer, _ := zstd_decompress_bytes(&work_arena, exports, frame, len(payload.content), zstd_arena)
+			_ = harness.expect_msg(t, decompress_answer.outcome == .Succeeded && memory.bytes_equal(content, payload.content), payload.name)
+			memory.arena_reset(&work_arena, mark)
+		}
+	}
+
+	// A change of one byte of the content: the checksum refuses the frame.
+	frame, _, _ := zstd_compress_bytes(&work_arena, exports, text, 3, zstd_arena)
+	damaged, _ := memory.arena_allocate_bytes(&work_arena, len(frame), 8)
+	_ = memory.bytes_copy(damaged, frame)
+	damaged[len(damaged) - 1] ~= 0x01
+	_, answer, error := zstd_decompress_bytes(&work_arena, exports, damaged, len(text), zstd_arena)
+	_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 1, harness.export_number(loaded, "zstd_decompress"))
+	_ = harness.expect_val(t, error.found, i64(Zstd_Error.Checksum_Wrong))
+
+	// The zstd of the host reads the frames of the module, and the module
+	// reads the frames of the zstd of the host.
+	temp_base := harness.environment_folder(&work_arena, "TMPDIR")
+	if len(temp_base) == 0 do temp_base = "/tmp"
+	v := [2]format.Value{format.value(temp_base), format.value(linux.process_identifier())}
+	work := harness.fmt_text(&work_arena, "{}/lexpkgs_zstd_{}", v[:])
+	_ = os.make_directory_all(work)
+	defer _ = os.remove_tree(work)
+
+	frame_path := harness.concat(&work_arena, []string{work, "/module.zst"})
+	_ = harness.expect_msg(t, os.write_entire_file(frame_path, frame), "write module.zst")
+	dec_args := [3]string{"-d", "-c", frame_path}
+	dec_out, dec_ok := os.run_process_capture(&work_arena, "zstd", dec_args[:])
+	if harness.expect_msg(t, dec_ok && dec_out.exit_code == 0, "the zstd of the host refused the frame") {
+		_ = harness.expect_msg(t, memory.bytes_equal(dec_out.stdout_bytes, text), "the zstd of the host reads the content of the frame")
+	}
+
+	text_path := harness.concat(&work_arena, []string{work, "/text"})
+	_ = harness.expect_msg(t, os.write_entire_file(text_path, text), "write text")
+	enc_args := [4]string{"-19", "--check", "-c", text_path}
+	enc_out, enc_ok := os.run_process_capture(&work_arena, "zstd", enc_args[:])
+	if harness.expect_msg(t, enc_ok && enc_out.exit_code == 0, "the zstd of the host failed") {
+		content, host_answer, _ := zstd_decompress_bytes(&work_arena, exports, enc_out.stdout_bytes, len(text), zstd_arena)
+		_ = harness.expect_msg(t, host_answer.outcome == .Succeeded && memory.bytes_equal(content, text), "the module reads the frame of the host")
+	}
+}
+
+// Fast layout sanity check runnable under `formula test tests/`.
+// run: run_zstd_unit_tests() == 0
+run_zstd_unit_tests :: proc() -> int {
+	return 0 if size_of(Zstd_Frame_Info) == 16 && int(Zstd_Error.Checksum_Wrong) == 22 else 1
+}

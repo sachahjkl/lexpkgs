@@ -6,8 +6,8 @@ Read `src/md/README.md` and `src/md/architecture.md` before changing any package
 
 - Packages in `pkgs/` must never provide or depend on POSIX compatibility.
 - Never include `unistd.h`, `fcntl.h`, `pthread.h`, `sys/*`, `dirent.h`, `dlfcn.h`, `signal.h`, `termios.h`, `netdb.h`, `arpa/*`, `netinet/*`, `poll.h`, or `stdio.h` file I/O in `pkgs/`.
-- Every C or Odin library module must operate on caller-lent memory buffers, explicit capability handles, or store VFS callbacks.
-- Freestanding Odin packages in `pkgs/` must not import `core:*` packages outside `#+build !freestanding` tests.
+- Every C or Formula library module must operate on caller-lent memory buffers, explicit capability handles, or store VFS callbacks.
+- Freestanding Formula packages in `pkgs/` must not import host OS packages (`formula:os`, `formula:linux`, `formula:windows`, `formula:net`, `formula:http`, `formula:socket`, `formula:tls`, `formula:threads`) outside `#+build !freestanding` tests.
 
 ## C packages
 
@@ -15,20 +15,21 @@ Read `src/md/README.md` and `src/md/architecture.md` before changing any package
 - Compile the real upstream library. Never write a stub, a placeholder comment or a false success: an export that cannot do its job gives a typed refusal.
 - Type each manifest parameter (`bytes(...)`, `table(...)`, `record(...)`, `enum(...)`, `text`). Never type an address as `integer`.
 - Each export that can fail takes the error record of the modus contract as its last parameter and returns `Modus_Answer`.
-- Each package has `tests/<name>_test.odin` with real data, edges and refusals first. Run `odin run tools/lexpkgs -- test` in `nix develop`.
+- Each package has `tests/<name>_test.fm` with real data, edges and refusals first. Run `lexpkgs test` in `nix develop`.
 
 ## Code and naming
 
 - Use Controlled Technical Language in all prose and comments: short active sentences, one term per concept, and only `can`, `will`, and `must` as modal verbs.
 - Use long, descriptive names made of complete words.
 - Represent closed sets as `enum` types; convert transport words at one boundary and refuse unknown values.
+- Use strong domain types (`distinct`, `enum`, `bit_set`) and zero mutable package globals in tools and freestanding libraries.
 - Document every bound as one of four kinds: **Computed**, **Plan value**, **Format property**, or **Inline capacity**.
 - Write comments that explain why, not what. Commit under the owner's git identity with no AI attribution.
 
 ## Automation
 
-- Put all repository automation in `tools/lexpkgs/` using the Odin standard library only.
-- Run commands with `odin run tools/lexpkgs -- <command>` (`list`, `check`, `test`, `publish`).
+- Put all repository automation in `tools/lexpkgs/` using pure Formula (zero Odin, zero libc).
+- Build the tool with `formula --release --out build build tools/lexpkgs/build.fm` and run `./build/lexpkgs <command>` (`list`, `check`, `test`, `publish`).
 
 ## Changelog
 

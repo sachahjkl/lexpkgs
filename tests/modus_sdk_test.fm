@@ -1,0 +1,69 @@
+// Unit tests for the freestanding pkgs/modus_sdk Formula library.
+module lexpkgs_tests
+
+import sdk "../pkgs/modus_sdk"
+import "formula:testing"
+
+// run: run_modus_sdk_tests() == 0
+
+modus_sdk_arena_and_capability_checks :: proc(t: ^testing.T) {
+	backing: [64]u8
+	for i in 0 ..< len(backing) {
+		backing[i] = 0xAA
+	}
+
+	arena := sdk.linear_arena_make(backing[:])
+	testing.expect_value(t, sdk.linear_arena_remaining(&arena), sdk.Byte_Count(64))
+
+	// Refusals first: empty, non-power-of-two alignment, overflow.
+	_, s := sdk.linear_arena_allocate(nil, sdk.Byte_Count(8))
+	testing.expect_value(t, s, sdk.Sdk_Status.Empty_Input)
+	_, s = sdk.linear_arena_allocate(&arena, sdk.Byte_Count(0))
+	testing.expect_value(t, s, sdk.Sdk_Status.Empty_Input)
+	_, s = sdk.linear_arena_allocate(&arena, sdk.Byte_Count(8), sdk.Alignment(3))
+	testing.expect_value(t, s, sdk.Sdk_Status.Alignment_Refused)
+	_, s = sdk.linear_arena_allocate(&arena, sdk.Byte_Count(65))
+	testing.expect_value(t, s, sdk.Sdk_Status.Buffer_Too_Small)
+
+	// Valid aligned zeroed allocations.
+	a1, s1 := sdk.linear_arena_allocate(&arena, sdk.Byte_Count(5), sdk.Alignment(1))
+	testing.expect_value(t, s1, sdk.Sdk_Status.Ok)
+	testing.expect_value(t, len(a1), 5)
+	for b in a1 {
+		testing.expect_value(t, b, u8(0))
+	}
+	a2, s2 := sdk.linear_arena_allocate(&arena, sdk.Byte_Count(8), sdk.Alignment(16))
+	testing.expect_value(t, s2, sdk.Sdk_Status.Ok)
+	testing.expect_value(t, len(a2), 8)
+	testing.expect_value(t, sdk.linear_arena_remaining(&arena), sdk.Byte_Count(64 - 24))
+
+	sdk.linear_arena_reset(&arena)
+	testing.expect_value(t, sdk.linear_arena_remaining(&arena), sdk.Byte_Count(64))
+
+	// Capability rights checks.
+	held := sdk.Capability_Rights{.Read, .Execute}
+	testing.expect_value(t, sdk.capability_require(held, sdk.Capability_Rights{.Read}), sdk.Sdk_Status.Ok)
+	testing.expect_value(t, sdk.capability_require(held, sdk.Capability_Rights{.Read, .Write}), sdk.Sdk_Status.Grant_Missing)
+
+	// Program tree path validation and prefixes.
+	testing.expect_value(t, sdk.program_tree_entry_validate(""), sdk.Sdk_Status.Empty_Input)
+	testing.expect_value(t, sdk.program_tree_entry_validate("."), sdk.Sdk_Status.Path_Refused)
+	testing.expect_value(t, sdk.program_tree_entry_validate(".."), sdk.Sdk_Status.Path_Refused)
+	testing.expect_value(t, sdk.program_tree_entry_validate("a/b"), sdk.Sdk_Status.Path_Refused)
+	testing.expect_value(t, sdk.program_tree_entry_validate("a\\b"), sdk.Sdk_Status.Path_Refused)
+	testing.expect_value(t, sdk.program_tree_entry_validate("a\x00b"), sdk.Sdk_Status.Path_Refused)
+	long_buf: [256]u8
+	for i in 0 ..< len(long_buf) do long_buf[i] = 'a'
+	testing.expect_value(t, sdk.program_tree_entry_validate(string(long_buf[:])), sdk.Sdk_Status.Asset_Name_Too_Long)
+	testing.expect_value(t, sdk.program_tree_entry_validate("logo.png"), sdk.Sdk_Status.Ok)
+
+	testing.expect_value(t, sdk.program_tree_section_prefix(.Entry_Module), "module")
+	testing.expect_value(t, sdk.program_tree_section_prefix(.Helper_Module), "modules/")
+	testing.expect_value(t, sdk.program_tree_section_prefix(.Read_Asset), "assets/")
+}
+
+run_modus_sdk_tests :: proc() -> int {
+	t: testing.T
+	modus_sdk_arena_and_capability_checks(&t)
+	return t.failed
+}

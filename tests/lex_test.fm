@@ -1,0 +1,212 @@
+// The check of the Lex declarations of lexpkgs (the root project.lex and the
+// project.lex of each package, with their pins.lex): each file evaluates with
+// the declaration evaluator of the pinned modus, and the lexicons service of
+// modus loads the evaluation and the pins. "lexpkgs check" runs this test.
+module lexpkgs_tests
+
+import _rt "base:runtime"
+import "formula:format"
+import "formula:memory"
+import "formula:os"
+import "formula:strings"
+import "formula:testing"
+import harness "harness.fm"
+import "internal:lexicons/lexicons_core"
+import "lex:lex_evaluator"
+import "modus:contract/blake3"
+import "modus:contract/declaration_eval"
+import pr "modus:contract/plans_recipes"
+
+// Inline capacity: the bytes of one evaluated lexicon of lexpkgs.
+LEX_EVALUATION_BYTES :: 16 * 1024
+
+@(private = "file")
+lex_hash_hex :: proc(buf: ^[64]u8, hash: blake3.Hash) -> string {
+	digits := "0123456789abcdef"
+	for value, index in hash {
+		buf[2 * index] = digits[value >> 4]
+		buf[2 * index + 1] = digits[value & 0x0F]
+	}
+	return string(buf[:])
+}
+
+// lex_catalog builds a canonical modus input record with typed module hashes
+// for every builder module referenced by lexpkgs Lex declarations.
+lex_catalog :: proc(arena: ^memory.Arena) -> string {
+	names := [6]string{"root_service", "console", "c_builder", "c_compiler", "assembler", "host"}
+	b := strings.builder_make(arena)
+	_ = strings.builder_append_string(&b, "{\n  catalog = {\n    modules = {\n")
+	for name in names {
+		tag := harness.concat(arena, []string{name, "-module"})
+		digest := blake3.hash(transmute([]u8)tag)
+		hex_buf: [64]u8
+		hex := lex_hash_hex(&hex_buf, digest)
+		_ = strings.builder_append_string(&b, "      ")
+		_ = strings.builder_append_string(&b, name)
+		_ = strings.builder_append_string(&b, " = module(blake3:")
+		_ = strings.builder_append_string(&b, hex)
+		_ = strings.builder_append_string(&b, "),\n")
+	}
+	_ = strings.builder_append_string(&b, "    },\n  },\n}\n")
+	return strings.builder_to_string(&b)
+}
+
+@(private = "file")
+lex_workspace_create :: proc() -> (ws: ^lex_evaluator.Declaration_Workspace, raw_mem: rawptr) {
+	ws = (^lex_evaluator.Declaration_Workspace)(_rt.heap_alloc(size_of(lex_evaluator.Declaration_Workspace)))
+	pools := lex_evaluator.declaration_pools_of_scale(0)
+	ws_bytes := lex_evaluator.declaration_workspace_bytes(pools)
+	raw_mem = _rt.heap_alloc(ws_bytes + 64)
+	aligned := ([^]u8)(uintptr((uintptr(raw_mem) + 63) &~ uintptr(63)))
+	carved := lex_evaluator.declaration_workspace_carve(ws, aligned[:ws_bytes], pools)
+	assert(carved)
+	return ws, raw_mem
+}
+
+@(private = "file")
+lex_workspace_destroy :: proc(ws: ^lex_evaluator.Declaration_Workspace, raw_mem: rawptr) {
+	_rt.heap_free(raw_mem)
+	_rt.heap_free(ws)
+}
+
+// lex_project_problem evaluates a Lex declaration and its pins.lex, loads them
+// through lexicons_core.load_lexicon, and checks that every named output
+// evaluates to a Recipe_Ref. Returns "" when all checks pass.
+lex_project_problem :: proc(
+	arena: ^memory.Arena,
+	project: string,
+	pins_text: string,
+	name: string,
+	catalog: string,
+	outputs: []string,
+) -> string {
+	bindings := [1]lex_evaluator.Declaration_Binding{{name = "modus", kind = .Lex_Source, source = catalog}}
+	config := lex_evaluator.Declaration_Config{
+		bindings    = bindings[:],
+		has_here    = true,
+		here_hash   = blake3.hash(transmute([]u8)name),
+		stack_bytes = 2 * 1024 * 1024,
+	}
+	ws, raw_mem := lex_workspace_create()
+	defer lex_workspace_destroy(ws, raw_mem)
+
+	result := lex_evaluator.declaration_evaluate(ws, project, "", config)
+	if !result.ok {
+		v := [3]format.Value{format.value(result.line), format.value(result.column), format.value(result.detail)}
+		return harness.fmt_text(arena, "project.lex does not evaluate at line {} column {}: {}", v[:])
+	}
+	for output in outputs {
+		field := harness.concat(arena, []string{"outputs.", output})
+		output_result := lex_evaluator.declaration_evaluate(ws, project, field, config)
+		if !output_result.ok {
+			v := [3]format.Value{format.value(output), format.value(int(output_result.failure_kind)), format.value(output_result.detail)}
+			return harness.fmt_text(arena, "outputs.{} failed (kind {}): {}", v[:])
+		}
+		val := lex_evaluator.unwrap_described(&ws.evaluation, output_result.value)
+		if val.kind != .Recipe_Ref {
+			v := [2]format.Value{format.value(output), format.value(int(val.kind))}
+			return harness.fmt_text(arena, "outputs.{} has kind {}, expected Recipe_Ref", v[:])
+		}
+	}
+
+	evaluation, eval_alloc_ok := memory.arena_allocate_bytes(arena, LEX_EVALUATION_BYTES, 8)
+	if !eval_alloc_ok do return "arena exhausted allocating evaluation buffer"
+	length, evaluated := lex_evaluator.declaration_evaluate_to_buffer(ws, project, "", config, evaluation)
+	if !evaluated {
+		return "the evaluation of project.lex does not fit 16384 bytes"
+	}
+	eval_hdr, eval_reader, hdr_refusal := declaration_eval.output_read_header(evaluation[:length])
+	if hdr_refusal != .None || eval_hdr.status != .Ok {
+		refusal_detail, _ := declaration_eval.output_read_string(&eval_reader)
+		v := [2]format.Value{format.value(int(eval_hdr.failure_kind)), format.value(refusal_detail)}
+		return harness.fmt_text(arena, "serialized evaluation refused (kind {}): {}", v[:])
+	}
+
+	pins_eval_buf, pins_alloc_ok := memory.arena_allocate_bytes(arena, LEX_EVALUATION_BYTES, 8)
+	if !pins_alloc_ok do return "arena exhausted allocating pins evaluation buffer"
+	pins_len, pins_ok := lex_evaluator.declaration_evaluate_to_buffer(ws, pins_text, "", {stack_bytes = 2 * 1024 * 1024}, pins_eval_buf)
+	if !pins_ok {
+		return "pins.lex does not evaluate"
+	}
+
+	state := (^lexicons_core.Lexicons_State)(_rt.heap_alloc(size_of(lexicons_core.Lexicons_State)))
+	defer _rt.heap_free(state)
+	table := (^lexicons_core.Loaded_Lexicons)(_rt.heap_alloc(size_of(lexicons_core.Loaded_Lexicons)))
+	defer _rt.heap_free(table)
+	store := (^pr.Memory_Private_Store)(_rt.heap_alloc(size_of(pr.Memory_Private_Store)))
+	defer _rt.heap_free(store)
+	lexicons_core.state_init(state)
+	lexicons_core.loaded_lexicons_init(table, pr.memory_private_store_port(store))
+
+	if _, refusal := lexicons_core.load_lexicon(table, state, 1, transmute([]u8)name, evaluation[:length], pins_eval_buf[:pins_len]); refusal != .None {
+		v := [1]format.Value{format.value(int(refusal))}
+		return harness.fmt_text(arena, "the lexicons service of modus refuses the declaration and its pins (refusal {})", v[:])
+	}
+	return ""
+}
+
+lex_declarations_evaluate :: proc(t: ^testing.T) {
+	arena, backing, ok := harness.make_arena(2 * 1024 * 1024)
+	if !harness.expect_msg(t, ok, "allocate arena for lex_declarations_evaluate") do return
+	defer harness.free_arena(backing)
+
+	catalog := lex_catalog(&arena)
+	root := harness.repository_folder(&arena)
+	packages := [9]string{"modus_sdk", "stb_image", "stb_image_write", "stb_truetype", "stb_vorbis", "miniaudio", "sqlite", "lua", "zstd"}
+	root_outputs := [10]string{"default", "modus_sdk", "stb_image", "stb_image_write", "stb_truetype", "stb_vorbis", "miniaudio", "sqlite", "lua", "zstd"}
+
+	check_folder :: proc(t: ^testing.T, arena: ^memory.Arena, folder, name, catalog: string, outputs: []string) {
+		proj_bytes, proj_ok := os.read_entire_file(arena, harness.concat(arena, []string{folder, "/project.lex"}))
+		pins_bytes, pins_ok := os.read_entire_file(arena, harness.concat(arena, []string{folder, "/pins.lex"}))
+		if !harness.expect_msg(t, proj_ok && pins_ok, harness.concat(arena, []string{folder, ": cannot read project.lex or pins.lex"})) {
+			return
+		}
+		problem := lex_project_problem(arena, string(proj_bytes), string(pins_bytes), name, catalog, outputs)
+		_ = harness.expect_msg(t, len(problem) == 0, harness.concat(arena, []string{folder, ": ", problem}))
+	}
+
+	check_folder(t, &arena, root, "lexpkgs", catalog, root_outputs[:])
+	default_out := [1]string{"default"}
+	for name in packages {
+		pkg_folder := harness.concat(&arena, []string{root, "/pkgs/", name})
+		check_folder(t, &arena, pkg_folder, name, catalog, default_out[:])
+	}
+}
+
+lex_declarations_refuse_wrong_files :: proc(t: ^testing.T) {
+	arena, backing, ok := harness.make_arena(2 * 1024 * 1024)
+	if !harness.expect_msg(t, ok, "allocate arena for lex_declarations_refuse_wrong_files") do return
+	defer harness.free_arena(backing)
+
+	catalog := lex_catalog(&arena)
+	good :: "let base = { source = here(), target = \"demo\" } in lexicon { about = \"Builds a demo package.\", license = \"MIT\", source = here(), outputs = { default = described(recipe(modus.catalog.modules.host, base), { about = \"Builds the demo module.\" }) }, development = { modules = [modus.catalog.modules.host], stores = [store(\"demo\", .Read)] } }"
+	default_out := [1]string{"default"}
+	good_problem := lex_project_problem(&arena, good, "{}", "demo", catalog, default_out[:])
+	_ = harness.expect_msg(t, len(good_problem) == 0, good_problem)
+
+	Case :: struct {
+		why:     string,
+		project: string,
+		pins:    string,
+	}
+	cases := [6]Case{
+		{"with adds a field", "let base = { source = here() } in lexicon { about = \"Demo.\", license = \"MIT\", source = here(), outputs = { default = described(recipe(modus.catalog.modules.host, base with { target = \"demo\" }), { about = \"Demo.\" }) } }", "{}"},
+		{"a store right in lower case", "lexicon { about = \"Demo.\", license = \"MIT\", source = here(), outputs = { default = described(recipe(modus.catalog.modules.host, { source = here() }), { about = \"Demo.\" }) }, development = { modules = [modus.catalog.modules.host], stores = [store(\"demo\", .read)] } }", "{}"},
+		{"a pins file that is not pins", good, "{ license = \"MIT\" }"},
+		{"a name that the catalog does not have", "lexicon { about = \"Demo.\", license = \"MIT\", source = here(), outputs = { default = described(recipe(modus.catalog.modules.nothing, { source = here() }), { about = \"Demo.\" }) } }", "{}"},
+		{"no lexicon", "{ source = here() }", "{}"},
+		{"the field console, which modus renamed development", "lexicon { about = \"Demo.\", license = \"MIT\", source = here(), outputs = { default = described(recipe(modus.catalog.modules.host, { source = here() }), { about = \"Demo.\" }) }, console = { modules = [modus.catalog.modules.host], stores = [store(\"demo\", .Read)] } }", "{}"},
+	}
+	for item in cases {
+		problem := lex_project_problem(&arena, item.project, item.pins, "demo", catalog, default_out[:])
+		_ = harness.expect_msg(t, len(problem) > 0, harness.concat(&arena, []string{item.why, " must be refused"}))
+	}
+}
+
+// Fast unit check runnable inside `formula test tests/` (no filesystem dependency).
+// run: run_lex_unit_tests() == 0
+run_lex_unit_tests :: proc() -> int {
+	t: testing.T
+	lex_declarations_refuse_wrong_files(&t)
+	return t.failed
+}

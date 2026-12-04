@@ -1,0 +1,311 @@
+// The test of the module of stb_image: the edges and the refusals first, then
+// the primary PNG suite of the stb archive, decoded by the module and by the
+// pure-Formula reference PNG decoder, and the corrupt PNG suite.
+module lexpkgs_tests
+
+import "formula:collections"
+import "formula:compress"
+import "formula:format"
+import "formula:memory"
+import "formula:os"
+import "formula:sort"
+import "formula:strings"
+import "formula:testing"
+import harness "harness.fm"
+import "modus:contract/call_outcome"
+import "modus:contract/errors"
+import module "modus:contract/module"
+
+Stb_Image_Info :: struct {
+	width:            u32,
+	height:           u32,
+	channels:         u32,
+	bits_per_channel: u32,
+}
+#assert(size_of(Stb_Image_Info) == 16)
+
+Stb_Image_Exports :: struct {
+	info:   rawptr,
+	decode: rawptr,
+}
+
+stb_image_exports :: proc(loaded: harness.Loaded_Module) -> Stb_Image_Exports {
+	return Stb_Image_Exports{
+		info   = harness.export_of(loaded, "stb_image_info"),
+		decode = harness.export_of(loaded, "stb_image_decode"),
+	}
+}
+
+stb_image_call_info :: proc(exports: Stb_Image_Exports, encoded, info: ^module.Table_Place, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.info, harness.ptr_arg(encoded), harness.ptr_arg(info), harness.ptr_arg(error))
+}
+
+stb_image_call_decode :: proc(exports: Stb_Image_Exports, encoded, pixels, info, arena: ^module.Table_Place, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.decode, harness.ptr_arg(encoded), harness.ptr_arg(pixels), harness.ptr_arg(info), harness.ptr_arg(arena), harness.ptr_arg(error))
+}
+
+// Plan value: the arena of the decode of an image of the PNG suite.
+STB_IMAGE_TEST_ARENA_BYTES :: 16 << 20
+// The dimension limit of the module (stb_image_conf.h).
+STB_IMAGE_TEST_DIMENSION_LIMIT :: 16384
+
+stb_image_decode_bytes :: proc(
+	mem_arena: ^memory.Arena,
+	exports: Stb_Image_Exports,
+	encoded: []u8,
+	capacity: int,
+	stbi_arena: []u8,
+) -> (pixels: []u8, info: Stb_Image_Info, answer: harness.Answer, error: errors.Error_Record) {
+	buf, _ := memory.arena_allocate_bytes(mem_arena, capacity, 8)
+	pixels = buf
+	rows: [1]Stb_Image_Info
+	encoded_place := harness.place_read(encoded)
+	pixels_place := harness.place_append(pixels)
+	info_place := harness.place_of_records(rows[:])
+	arena_place := harness.place_read(stbi_arena)
+	answer = stb_image_call_decode(exports, &encoded_place, &pixels_place, &info_place, &arena_place, &error)
+	pixels = pixels[:pixels_place.count]
+	if answer.outcome == .Succeeded {
+		info = rows[0]
+	}
+	return
+}
+
+stb_image_info_bytes :: proc(exports: Stb_Image_Exports, encoded: []u8) -> (info: Stb_Image_Info, answer: harness.Answer, error: errors.Error_Record) {
+	rows: [1]Stb_Image_Info
+	encoded_place := harness.place_read(encoded)
+	info_place := harness.place_of_records(rows[:])
+	answer = stb_image_call_info(exports, &encoded_place, &info_place, &error)
+	info = rows[0]
+	return
+}
+
+@(private = "file")
+stbi_str_less :: proc(a: string, b: string) -> bool {
+	return a < b
+}
+
+stb_image_suite_folder :: proc(arena: ^memory.Arena, part: string) -> string {
+	return harness.concat(arena, []string{harness.environment_folder(arena, "STB_IMAGE_SOURCE"), "/tests/pngsuite/", part})
+}
+
+stb_image_read_suite_file :: proc(t: ^testing.T, arena: ^memory.Arena, part: string, name: string) -> []u8 {
+	path := harness.concat(arena, []string{stb_image_suite_folder(arena, part), "/", name})
+	data, ok := os.read_entire_file(arena, path)
+	_ = harness.expect_msg(t, ok, harness.concat(arena, []string{"cannot read ", path}))
+	return data
+}
+
+stb_image_suite_names :: proc(t: ^testing.T, arena: ^memory.Arena, part: string) -> []string {
+	entries, ok := os.list_directory(arena, stb_image_suite_folder(arena, part))
+	_ = harness.expect_msg(t, ok, "cannot read the PNG suite directory")
+	names := collections.array_make(arena, string)
+	for entry in entries {
+		if strings.has_suffix(entry.name, ".png") {
+			_ = collections.array_append(&names, entry.name)
+		}
+	}
+	res := collections.array_slice(&names)
+	sort.sort_slice(res, stbi_str_less)
+	return res
+}
+
+// A PNG of one IHDR with the dimensions of the test, a correct CRC, and IEND.
+stb_image_png_with_dimensions :: proc(arena: ^memory.Arena, width: u32, height: u32) -> []u8 {
+	data := collections.array_make(arena, u8)
+	sig := [8]u8{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}
+	for b in sig do _ = collections.array_append(&data, b)
+	put_be :: proc(arr: ^collections.Dynamic_Array(u8), value: u32) {
+		_ = collections.array_append(arr, u8(value >> 24))
+		_ = collections.array_append(arr, u8(value >> 16))
+		_ = collections.array_append(arr, u8(value >> 8))
+		_ = collections.array_append(arr, u8(value))
+	}
+	put_be(&data, 13)
+	chunk_start := data.count
+	_ = collections.array_append(&data, 'I')
+	_ = collections.array_append(&data, 'H')
+	_ = collections.array_append(&data, 'D')
+	_ = collections.array_append(&data, 'R')
+	put_be(&data, width)
+	put_be(&data, height)
+	_ = collections.array_append(&data, 8)
+	_ = collections.array_append(&data, 0)
+	_ = collections.array_append(&data, 0)
+	_ = collections.array_append(&data, 0)
+	_ = collections.array_append(&data, 0)
+	put_be(&data, compress.crc32(collections.array_slice(&data)[chunk_start:]))
+	put_be(&data, 0)
+	iend_start := data.count
+	_ = collections.array_append(&data, 'I')
+	_ = collections.array_append(&data, 'E')
+	_ = collections.array_append(&data, 'N')
+	_ = collections.array_append(&data, 'D')
+	put_be(&data, compress.crc32(collections.array_slice(&data)[iend_start:]))
+	return collections.array_slice(&data)
+}
+
+stb_image_builds_freestanding :: proc(t: ^testing.T) {
+	harness.expect_freestanding(t, .Stb_Image)
+}
+
+stb_image_refuses_bad_arguments :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Stb_Image)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(4 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate stb_image work arena") do return
+	defer harness.free_arena(work_backing)
+
+	stbi_arena, a_ok := os.memory_allocate(STB_IMAGE_TEST_ARENA_BYTES)
+	if !harness.expect_msg(t, a_ok, "allocate stb_image arena") do return
+	defer _ = os.memory_free(stbi_arena)
+
+	exports := stb_image_exports(loaded)
+	info_operation := harness.export_number(loaded, "stb_image_info")
+	decode_operation := harness.export_number(loaded, "stb_image_decode")
+	good := stb_image_read_suite_file(t, &work_arena, "primary", "basn6a08.png")
+	needed := 32 * 32 * 4
+
+	_, _, answer, error := stb_image_decode_bytes(&work_arena, exports, good[:0], needed, stbi_arena)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Empty, 1, decode_operation)
+	_, answer, error = stb_image_info_bytes(exports, good[:0])
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Empty, 1, info_operation)
+
+	_, _, answer, error = stb_image_decode_bytes(&work_arena, exports, good[:len(good) / 2], needed, stbi_arena)
+	_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 1, decode_operation)
+	_, answer, error = stb_image_info_bytes(exports, good[:len(good) / 2])
+	_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 1, info_operation)
+
+	text := transmute([]u8)string("these bytes are a sentence and no image of any format")
+	_, _, answer, error = stb_image_decode_bytes(&work_arena, exports, text, needed, stbi_arena)
+	_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 1, decode_operation)
+	_, answer, error = stb_image_info_bytes(exports, text)
+	_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 1, info_operation)
+
+	pixels, _, small_answer, small_error := stb_image_decode_bytes(&work_arena, exports, good, needed - 1, stbi_arena)
+	_ = harness.expect_refusal(t, small_answer, small_error, .Budget_Or_Capacity_Exhausted, .Too_Small, 2, decode_operation)
+	_ = harness.expect_val(t, small_error.value, i64(needed - 1))
+	_ = harness.expect_val(t, small_error.limit, i64(needed))
+	_ = harness.expect_val(t, len(pixels), 0)
+
+	_, _, answer, error = stb_image_decode_bytes(&work_arena, exports, good, needed, stbi_arena[:0])
+	_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Full, 4, decode_operation)
+	pixels, _, answer, error = stb_image_decode_bytes(&work_arena, exports, good, needed, stbi_arena[:4096])
+	_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Full, 4, decode_operation)
+	_ = harness.expect_val(t, error.value, i64(4096))
+	_ = harness.expect_val(t, len(pixels), 0)
+
+	_, answer, error = stb_image_info_bytes(exports, stb_image_png_with_dimensions(&work_arena, STB_IMAGE_TEST_DIMENSION_LIMIT + 1, 1))
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Out_Of_Range, 1, info_operation)
+	_ = harness.expect_val(t, error.limit, i64(STB_IMAGE_TEST_DIMENSION_LIMIT))
+	_, _, answer, error = stb_image_decode_bytes(&work_arena, exports, stb_image_png_with_dimensions(&work_arena, 1, STB_IMAGE_TEST_DIMENSION_LIMIT + 1), 16, stbi_arena)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Out_Of_Range, 1, decode_operation)
+	at_limit, at_limit_answer, _ := stb_image_info_bytes(exports, stb_image_png_with_dimensions(&work_arena, STB_IMAGE_TEST_DIMENSION_LIMIT, 1))
+	_ = harness.expect_val(t, at_limit_answer.outcome, call_outcome.Call_Outcome.Succeeded)
+	_ = harness.expect_val(t, at_limit.width, u32(STB_IMAGE_TEST_DIMENSION_LIMIT))
+
+	bmp, _ := memory.arena_allocate_bytes(&work_arena, 54, 8)
+	bmp[0] = 'B'
+	bmp[1] = 'M'
+	harness.le_write_u32(bmp, 2, 54)
+	harness.le_write_u32(bmp, 10, 54)
+	harness.le_write_u32(bmp, 14, 40)
+	harness.le_write_u32(bmp, 18, 20000)
+	harness.le_write_u32(bmp, 22, 1)
+	harness.le_write_u16(bmp, 26, 1)
+	harness.le_write_u16(bmp, 28, 24)
+	_, answer, error = stb_image_info_bytes(exports, bmp)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Out_Of_Range, 1, info_operation)
+	_ = harness.expect_val(t, error.value, i64(20000))
+	_ = harness.expect_val(t, error.limit, i64(STB_IMAGE_TEST_DIMENSION_LIMIT))
+
+	encoded_place := harness.place_read(good)
+	no_memory := module.Table_Place{address = 0, count = 0, capacity = 16}
+	rows: [1]Stb_Image_Info
+	info_place := harness.place_of_records(rows[:])
+	arena_place := harness.place_read(stbi_arena)
+	answer = stb_image_call_decode(exports, &encoded_place, &no_memory, &info_place, &arena_place, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Address, 2, decode_operation)
+}
+
+stb_image_decodes_the_primary_png_suite :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Stb_Image)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(32 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate stb_image suite arena") do return
+	defer harness.free_arena(work_backing)
+
+	stbi_arena, a_ok := os.memory_allocate(STB_IMAGE_TEST_ARENA_BYTES)
+	if !harness.expect_msg(t, a_ok, "allocate stb_image arena") do return
+	defer _ = os.memory_free(stbi_arena)
+
+	exports := stb_image_exports(loaded)
+	names := stb_image_suite_names(t, &work_arena, "primary")
+	_ = harness.expect_msg(t, len(names) > 50, "the primary PNG suite has its files")
+
+	compared := 0
+	for name in names {
+		mark := memory.arena_mark(&work_arena)
+		encoded := stb_image_read_suite_file(t, &work_arena, "primary", name)
+		picture, ref_ok := harness.png_reference_decode(&work_arena, encoded)
+		if !harness.expect_msg(t, ref_ok, harness.concat(&work_arena, []string{name, ": reference PNG decoder refused file"})) {
+			memory.arena_reset(&work_arena, mark)
+			continue
+		}
+		header, header_answer, _ := stb_image_info_bytes(exports, encoded)
+		_ = harness.expect_msg(t, header_answer.outcome == .Succeeded && header.width == u32(picture.width) && header.height == u32(picture.height), name)
+		pixels, info, answer, _ := stb_image_decode_bytes(&work_arena, exports, encoded, len(picture.pixels), stbi_arena)
+		if !harness.expect_msg(t, answer.outcome == .Succeeded && answer.value == i64(len(picture.pixels)), name) {
+			memory.arena_reset(&work_arena, mark)
+			continue
+		}
+		_ = harness.expect_val(t, info, header)
+		if harness.expect_msg(t, memory.bytes_equal(pixels, picture.pixels), harness.concat(&work_arena, []string{name, ": decoded pixels mismatch reference PNG"})) {
+			compared += 1
+		}
+		memory.arena_reset(&work_arena, mark)
+	}
+	_ = harness.expect_val(t, compared, len(names))
+	v := [1]format.Value{format.value(compared)}
+	harness.print_line(harness.fmt_text(&work_arena, "stb_image: {} PNG files of the primary suite equal the reference PNG decoder", v[:]))
+}
+
+stb_image_refuses_the_corrupt_png_suite :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Stb_Image)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(16 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate stb_image corrupt suite arena") do return
+	defer harness.free_arena(work_backing)
+
+	stbi_arena, a_ok := os.memory_allocate(STB_IMAGE_TEST_ARENA_BYTES)
+	if !harness.expect_msg(t, a_ok, "allocate stb_image arena") do return
+	defer _ = os.memory_free(stbi_arena)
+
+	exports := stb_image_exports(loaded)
+	decode_operation := harness.export_number(loaded, "stb_image_decode")
+	names := stb_image_suite_names(t, &work_arena, "corrupt")
+	_ = harness.expect_msg(t, len(names) > 10, "the corrupt PNG suite has its files")
+	for name in names {
+		mark := memory.arena_mark(&work_arena)
+		encoded := stb_image_read_suite_file(t, &work_arena, "corrupt", name)
+		pixels, _, answer, error := stb_image_decode_bytes(&work_arena, exports, encoded, 1 << 16, stbi_arena)
+		_ = harness.expect_refusal(t, answer, error, .Data_Damaged, .Damaged, 1, decode_operation)
+		_ = harness.expect_val(t, len(pixels), 0)
+		memory.arena_reset(&work_arena, mark)
+	}
+}
+
+// Fast layout & synthetic PNG header unit test runnable under `formula test tests/`.
+// run: run_stb_image_unit_tests() == 0
+run_stb_image_unit_tests :: proc() -> int {
+	backing: [256]u8
+	a := memory.arena_make(backing[:])
+	png := stb_image_png_with_dimensions(&a, 64, 32)
+	return 0 if size_of(Stb_Image_Info) == 16 && len(png) == 8 + 25 + 12 else 1
+}

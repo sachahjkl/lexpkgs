@@ -1,0 +1,125 @@
+// Integration test runner for lexpkgs: builds and runs all catalog package
+// tests (or named test cases passed on the command line) without artificial
+// short timeouts.
+module lexpkgs_test_runner
+
+import "formula:format"
+import "formula:memory"
+import "formula:os"
+import "formula:testing"
+import tests ".."
+
+Test_Entry :: struct {
+	name: string,
+	proc_fn: proc(t: ^testing.T),
+}
+
+@(private = "file")
+name_selected :: proc(filters: []string, name: string) -> bool {
+	if len(filters) == 0 do return true
+	for f in filters {
+		if f == name do return true
+	}
+	return false
+}
+
+main :: proc() -> int {
+	slab, alloc_ok := os.memory_allocate(2 * 1024 * 1024)
+	if !alloc_ok {
+		_ = os.write_standard_error("lexpkgs_test_runner: cannot allocate arena\n")
+		return 1
+	}
+	defer _ = os.memory_free(slab)
+	arena := memory.arena_make(slab)
+
+	args, args_ok := os.command_line_arguments(&arena)
+	filters: []string
+	if args_ok && len(args) > 1 {
+		filters = args[1:]
+	}
+
+	entries := [32]Test_Entry{
+		{"modus_sdk_arena_and_capability_checks", tests.modus_sdk_arena_and_capability_checks},
+		{"lex_declarations_evaluate", tests.lex_declarations_evaluate},
+		{"lex_declarations_refuse_wrong_files", tests.lex_declarations_refuse_wrong_files},
+		{"zstd_builds_freestanding", tests.zstd_builds_freestanding},
+		{"zstd_refuses_bad_arguments", tests.zstd_refuses_bad_arguments},
+		{"zstd_round_trips_real_content", tests.zstd_round_trips_real_content},
+		{"lua_builds_freestanding", tests.lua_builds_freestanding},
+		{"lua_refuses_bad_arguments", tests.lua_refuses_bad_arguments},
+		{"lua_runs_scripts_with_its_libraries", tests.lua_runs_scripts_with_its_libraries},
+		{"lua_gives_the_status_of_a_failed_script", tests.lua_gives_the_status_of_a_failed_script},
+		{"lua_cuts_an_output_too_small", tests.lua_cuts_an_output_too_small},
+		{"miniaudio_builds_freestanding", tests.miniaudio_builds_freestanding},
+		{"miniaudio_refuses_bad_arguments", tests.miniaudio_refuses_bad_arguments},
+		{"miniaudio_resamples_real_signals", tests.miniaudio_resamples_real_signals},
+		{"miniaudio_mixes_known_signals", tests.miniaudio_mixes_known_signals},
+		{"stb_image_builds_freestanding", tests.stb_image_builds_freestanding},
+		{"stb_image_refuses_bad_arguments", tests.stb_image_refuses_bad_arguments},
+		{"stb_image_decodes_the_primary_png_suite", tests.stb_image_decodes_the_primary_png_suite},
+		{"stb_image_refuses_the_corrupt_png_suite", tests.stb_image_refuses_the_corrupt_png_suite},
+		{"stb_image_write_builds_freestanding", tests.stb_image_write_builds_freestanding},
+		{"stb_image_write_refuses_bad_arguments", tests.stb_image_write_refuses_bad_arguments},
+		{"stb_image_write_round_trips_a_drawn_image", tests.stb_image_write_round_trips_a_drawn_image},
+		{"stb_truetype_builds_freestanding", tests.stb_truetype_builds_freestanding},
+		{"stb_truetype_refuses_bad_arguments", tests.stb_truetype_refuses_bad_arguments},
+		{"stb_truetype_reads_dejavu_sans", tests.stb_truetype_reads_dejavu_sans},
+		{"stb_vorbis_builds_freestanding", tests.stb_vorbis_builds_freestanding},
+		{"stb_vorbis_refuses_bad_arguments", tests.stb_vorbis_refuses_bad_arguments},
+		{"stb_vorbis_smallest_arena_decodes", tests.stb_vorbis_smallest_arena_decodes},
+		{"stb_vorbis_decodes_a_real_sound", tests.stb_vorbis_decodes_a_real_sound},
+		{"sqlite_builds_freestanding", tests.sqlite_builds_freestanding},
+		{"sqlite_numbers_its_exports_in_the_manifest_order", tests.sqlite_numbers_its_exports_in_the_manifest_order},
+		{"sqlite_refuses_calls_on_a_closed_session", tests.sqlite_refuses_calls_on_a_closed_session},
+	}
+
+	extra_sqlite := [4]Test_Entry{
+		{"sqlite_refuses_bad_open_options", tests.sqlite_refuses_bad_open_options},
+		{"sqlite_refuses_bad_sql_and_small_outputs", tests.sqlite_refuses_bad_sql_and_small_outputs},
+		{"sqlite_runs_typed_queries_and_reopens_over_synced_bytes", tests.sqlite_runs_typed_queries_and_reopens_over_synced_bytes},
+		{"sqlite_refuses_a_query_past_its_heap", tests.sqlite_refuses_a_query_past_its_heap},
+	}
+	last_sqlite := Test_Entry{"sqlite_grows_the_database_place_between_calls", tests.sqlite_grows_the_database_place_between_calls}
+
+	run_entry :: proc(arena: ^memory.Arena, filters: []string, entry: Test_Entry, ran: ^int, failed_tests: ^int) {
+		if !name_selected(filters, entry.name) do return
+		ran^ += 1
+		t: testing.T
+		entry.proc_fn(&t)
+		mark := memory.arena_mark(arena)
+		defer memory.arena_reset(arena, mark)
+		if t.failed > 0 {
+			failed_tests^ += 1
+			v := [2]format.Value{format.value(entry.name), format.value(t.failed)}
+			if msg, ok := format.format_arena(arena, "FAIL {} ({} failed check(s))\n", v[:]); ok {
+				_ = os.write_standard_error(msg)
+			}
+		} else {
+			v := [2]format.Value{format.value(entry.name), format.value(t.checks)}
+			if msg, ok := format.format_arena(arena, "PASS {} ({} checks)\n", v[:]); ok {
+				_ = os.write_standard_output(msg)
+			}
+		}
+	}
+
+	ran := 0
+	failed_tests := 0
+	for entry in entries {
+		run_entry(&arena, filters, entry, &ran, &failed_tests)
+	}
+	for entry in extra_sqlite {
+		run_entry(&arena, filters, entry, &ran, &failed_tests)
+	}
+	run_entry(&arena, filters, last_sqlite, &ran, &failed_tests)
+
+	if ran == 0 && len(filters) > 0 {
+		_ = os.write_standard_error("lexpkgs_test_runner: no tests matched filter\n")
+		return 1
+	}
+
+	v := [2]format.Value{format.value(ran - failed_tests), format.value(ran)}
+	if summary, ok := format.format_arena(&arena, "lexpkgs tests: {} of {} passed\n", v[:]); ok {
+		_ = os.write_standard_output(summary)
+	}
+	return 0 if failed_tests == 0 else 1
+}

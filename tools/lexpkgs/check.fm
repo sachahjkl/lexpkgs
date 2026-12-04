@@ -1,0 +1,949 @@
+// Catalog, zero-POSIX, freestanding-Formula, recipe, manifest, changelog,
+// roadmap, intent, and CLI validation for lexpkgs.
+// Zero mutable package globals.
+module lexpkgs_tool
+
+import "formula:collections"
+import "formula:format"
+import "formula:memory"
+import "formula:os"
+import "formula:sort"
+import "formula:strings"
+
+// Closed process exit codes for lexpkgs CLI commands.
+Exit_Code :: enum int {
+	Ok      = 0,
+	Failure = 1,
+	Usage   = 2,
+}
+
+// Closed set of lexpkgs CLI subcommands.
+Command_Kind :: enum u8 {
+	List    = 0,
+	Check   = 1,
+	Publish = 2,
+	Test    = 3,
+}
+
+// Strong domain types for CLI endpoints, package names, hashes, and line indices.
+Cache_Endpoint :: distinct string
+Package_Name   :: distinct string
+Source_Hash    :: distinct string
+Line_Number    :: distinct int
+
+DEFAULT_CACHE_ENDPOINT :: Cache_Endpoint("cache.modus.systems:5010")
+
+Command_Options :: struct {
+	kind:         Command_Kind,
+	package_name: Package_Name,
+	cache_target: Cache_Endpoint,
+	test_names:   []string,
+}
+
+// Format property: changelog fragment subjects hold at most 48 bytes.
+CHANGELOG_SUBJECT_LIMIT :: 48
+
+// Format property: Keep a Changelog 1.1.0 valid entry categories.
+Changelog_Entry_Type :: enum u8 {
+	Added      = 0,
+	Changed    = 1,
+	Deprecated = 2,
+	Removed    = 3,
+	Fixed      = 4,
+	Security   = 5,
+}
+
+// Format property: keys of a C package recipe (src/md/c_packages.md).
+Recipe_Key :: enum u8 {
+	Recipe        = 0,
+	Version       = 1,
+	License       = 2,
+	Source        = 3,
+	Source_Hash   = 4,
+	Unpack        = 5,
+	Root          = 6,
+	Runtime       = 7,
+	Patch         = 8,
+	Force_Include = 9,
+	Compile       = 10,
+	Adapter       = 11,
+	Manifest      = 12,
+	Include       = 13,
+	Define        = 14,
+	Flag          = 15,
+	Test          = 16,
+}
+
+Recipe_Key_Set :: bit_set[Recipe_Key; u32]
+
+// The keys that every C package recipe must declare exactly once.
+RECIPE_SINGLE_KEY_SET :: Recipe_Key_Set{
+	.Recipe, .Version, .License, .Source, .Source_Hash,
+	.Unpack, .Root, .Runtime, .Manifest,
+}
+
+// Format property: an SRI SHA-256 hash is "sha256-" and 44 characters of base64.
+SOURCE_HASH_LENGTH :: 51
+
+// What one recipe pins: the upstream archive URL and its SRI SHA-256 hash.
+Recipe_Pin :: struct {
+	source:      string,
+	source_hash: Source_Hash,
+}
+
+// Bit flags selecting repository validation phases.
+Check_Phase :: enum u8 {
+	Root_Files = 0,
+	Packages   = 1,
+	Roadmap    = 2,
+	Changelog  = 3,
+	Intent     = 4,
+}
+
+Check_Phases :: bit_set[Check_Phase; u8]
+
+ALL_CHECK_PHASES :: Check_Phases{
+	.Root_Files, .Packages, .Roadmap, .Changelog, .Intent,
+}
+
+// ============================================================================
+// Formatting, string, and path helpers
+// ============================================================================
+
+fmt_text :: proc(arena: ^memory.Arena, template: string, args: []format.Value) -> string {
+	text, ok := format.format_arena(arena, template, args)
+	if !ok do return template
+	return text
+}
+
+concat_strings :: proc(arena: ^memory.Arena, parts: []string) -> string {
+	total := 0
+	for p in parts {
+		total += len(p)
+	}
+	b := strings.builder_make(arena)
+	_ = strings.builder_reserve(&b, total)
+	for p in parts {
+		_ = strings.builder_append_string(&b, p)
+	}
+	return strings.builder_to_string(&b)
+}
+
+// join_path concatenates path segments with '/'.
+join_path :: proc(arena: ^memory.Arena, parts: []string) -> string {
+	b := strings.builder_make(arena)
+	for p, index in parts {
+		if index > 0 {
+			_ = strings.builder_append_byte(&b, '/')
+		}
+		_ = strings.builder_append_string(&b, p)
+	}
+	return strings.builder_to_string(&b)
+}
+
+join2 :: proc(arena: ^memory.Arena, a: string, b: string) -> string {
+	parts := [2]string{a, b}
+	return join_path(arena, parts[:])
+}
+
+join3 :: proc(arena: ^memory.Arena, a: string, b: string, c: string) -> string {
+	parts := [3]string{a, b, c}
+	return join_path(arena, parts[:])
+}
+
+join4 :: proc(arena: ^memory.Arena, a: string, b: string, c: string, d: string) -> string {
+	parts := [4]string{a, b, c, d}
+	return join_path(arena, parts[:])
+}
+
+trim_right_slash :: proc "contextless" (text: string) -> string {
+	end := len(text)
+	for end > 0 && text[end - 1] == '/' {
+		end -= 1
+	}
+	return text[:end]
+}
+
+string_less :: proc(left: string, right: string) -> bool {
+	return left < right
+}
+
+// next_line iterates LF or CRLF lines without allocating.
+next_line :: proc "contextless" (remaining: ^string) -> (line: string, ok: bool) {
+	s := remaining^
+	if len(s) == 0 {
+		return "", false
+	}
+	nl := strings.index_byte(s, '\n')
+	if nl < 0 {
+		remaining^ = ""
+		return strings.trim_suffix(s, "\r"), true
+	}
+	line = strings.trim_suffix(s[:nl], "\r")
+	remaining^ = s[nl + 1:]
+	return line, true
+}
+
+// ============================================================================
+// CLI parsing and test runner command assembly
+// ============================================================================
+
+command_parse :: proc(arena: ^memory.Arena, args: []string) -> (options: Command_Options, problem: string) {
+	options.cache_target = DEFAULT_CACHE_ENDPOINT
+	if len(args) == 0 {
+		return {}, "missing command; use `list`, `check`, `publish [package]`, or `test [name...]`"
+	}
+	switch args[0] {
+	case "list":
+		if len(args) != 1 {
+			return {}, "`list` takes no arguments"
+		}
+		options.kind = .List
+		return options, ""
+	case "check":
+		if len(args) != 1 {
+			return {}, "`check` takes no arguments"
+		}
+		options.kind = .Check
+		return options, ""
+	case "test":
+		options.kind = .Test
+		options.test_names = args[1:]
+		return options, ""
+	case "publish":
+		options.kind = .Publish
+		index := 1
+		for index < len(args) {
+			arg := args[index]
+			if arg == "--cache" {
+				if index + 1 >= len(args) || len(args[index + 1]) == 0 {
+					return {}, "`--cache` requires a host:port argument"
+				}
+				options.cache_target = Cache_Endpoint(args[index + 1])
+				index += 2
+				continue
+			}
+			if len(arg) > 0 && arg[0] == '-' {
+				v := [1]format.Value{format.value(arg)}
+				return {}, fmt_text(arena, "unknown option `{}`", v[:])
+			}
+			if len(string(options.package_name)) > 0 {
+				return {}, "too many arguments for `publish`; name at most one package"
+			}
+			options.package_name = Package_Name(arg)
+			index += 1
+		}
+		return options, ""
+	}
+	v := [1]format.Value{format.value(args[0])}
+	return {}, fmt_text(arena, "unknown command `{}`; use `list`, `check`, `publish [package]`, or `test [name...]`", v[:])
+}
+
+// test_build_command returns the Formula build command that compiles the
+// integration test runner against the pinned modus tree (MODUS_SOURCE).
+test_build_command :: proc(arena: ^memory.Arena, root: string, modus: string, output: string) -> []string {
+	cmd := collections.array_make(arena, string)
+	_ = collections.array_append(&cmd, "formula")
+	_ = collections.array_append(&cmd, "--collection")
+	_ = collections.array_append(&cmd, concat_strings(arena, []string{"modus=", modus, "/src/library/modus"}))
+	_ = collections.array_append(&cmd, "--collection")
+	_ = collections.array_append(&cmd, concat_strings(arena, []string{"lex=", modus, "/src/library/lex"}))
+	_ = collections.array_append(&cmd, "--collection")
+	_ = collections.array_append(&cmd, concat_strings(arena, []string{"internal=", modus, "/src/library/internal"}))
+	_ = collections.array_append(&cmd, "build")
+	_ = collections.array_append(&cmd, concat_strings(arena, []string{root, "/tests/run"}))
+	_ = collections.array_append(&cmd, "-o")
+	_ = collections.array_append(&cmd, output)
+	return collections.array_slice(&cmd)
+}
+
+// ============================================================================
+// Closed lookup tables (pure constants, zero mutable globals)
+// ============================================================================
+
+changelog_type_name :: proc "contextless" (kind: Changelog_Entry_Type) -> string {
+	switch kind {
+	case .Added:      return "Added"
+	case .Changed:    return "Changed"
+	case .Deprecated: return "Deprecated"
+	case .Removed:    return "Removed"
+	case .Fixed:      return "Fixed"
+	case .Security:   return "Security"
+	}
+	return ""
+}
+
+changelog_type_valid :: proc "contextless" (text: string) -> bool {
+	for kind in Changelog_Entry_Type {
+		if text == changelog_type_name(kind) {
+			return true
+		}
+	}
+	return false
+}
+
+recipe_key_word :: proc "contextless" (key: Recipe_Key) -> string {
+	switch key {
+	case .Recipe:        return "recipe"
+	case .Version:       return "version"
+	case .License:       return "license"
+	case .Source:        return "source"
+	case .Source_Hash:   return "source_hash"
+	case .Unpack:        return "unpack"
+	case .Root:          return "root"
+	case .Runtime:       return "runtime"
+	case .Patch:         return "patch"
+	case .Force_Include: return "force_include"
+	case .Compile:       return "compile"
+	case .Adapter:       return "adapter"
+	case .Manifest:      return "manifest"
+	case .Include:       return "include"
+	case .Define:        return "define"
+	case .Flag:          return "flag"
+	case .Test:          return "test"
+	}
+	return ""
+}
+
+recipe_key_from_word :: proc "contextless" (word: string) -> (key: Recipe_Key, known: bool) {
+	for candidate in Recipe_Key {
+		if recipe_key_word(candidate) == word {
+			return candidate, true
+		}
+	}
+	return .Recipe, false
+}
+
+// ============================================================================
+// Package discovery and Lex file enumeration
+// ============================================================================
+
+// discover_packages returns all sorted package folder names under <root>/pkgs.
+discover_packages :: proc(arena: ^memory.Arena, root: string) -> (names: []string, err_msg: string) {
+	pkgs_dir := join2(arena, root, "pkgs")
+	entries, ok := os.list_directory(arena, pkgs_dir)
+	if !ok {
+		v := [1]format.Value{format.value(pkgs_dir)}
+		return nil, fmt_text(arena, "cannot list {}", v[:])
+	}
+	found := collections.array_make(arena, string)
+	for entry in entries {
+		if !entry.is_directory || len(entry.name) == 0 || entry.name[0] == '.' {
+			continue
+		}
+		cloned, _ := memory.arena_clone_string(arena, entry.name)
+		_ = collections.array_append(&found, cloned)
+	}
+	result := collections.array_slice(&found)
+	sort.sort_slice(result, string_less)
+	return result, ""
+}
+
+// lex_files returns the Lex declarations of the repository: root files first,
+// then each package's project.lex and pins.lex.
+lex_files :: proc(arena: ^memory.Arena, root: string) -> (all: []string, projects: []string) {
+	all_files := collections.array_make(arena, string)
+	project_files := collections.array_make(arena, string)
+	_ = collections.array_append(&all_files, join2(arena, root, "project.lex"))
+	_ = collections.array_append(&all_files, join2(arena, root, "pins.lex"))
+	_ = collections.array_append(&project_files, join2(arena, root, "project.lex"))
+	packages, _ := discover_packages(arena, root)
+	for name in packages {
+		_ = collections.array_append(&all_files, join4(arena, root, "pkgs", name, "project.lex"))
+		_ = collections.array_append(&all_files, join4(arena, root, "pkgs", name, "pins.lex"))
+		_ = collections.array_append(&project_files, join4(arena, root, "pkgs", name, "project.lex"))
+	}
+	return collections.array_slice(&all_files), collections.array_slice(&project_files)
+}
+
+// ============================================================================
+// Source-level zero-POSIX and freestanding Formula guards
+// ============================================================================
+
+// source_find_forbidden_posix_include scans C/C++ preprocessor #include lines
+// and returns the first forbidden POSIX header alongside its 1-based line number.
+source_find_forbidden_posix_include :: proc "contextless" (source: string) -> (header: string, line_number: Line_Number, forbidden: bool) {
+	forbidden_headers := [14]string{
+		"unistd.h",
+		"fcntl.h",
+		"pthread.h",
+		"sys/",
+		"stdio.h",
+		"dirent.h",
+		"dlfcn.h",
+		"signal.h",
+		"termios.h",
+		"netdb.h",
+		"arpa/",
+		"netinet/",
+		"poll.h",
+		"epoll.h",
+	}
+	line_index := 0
+	remaining := source
+	for {
+		raw_line, has_line := next_line(&remaining)
+		if !has_line do break
+		line_index += 1
+		trimmed := strings.trim_space(raw_line)
+		if !strings.has_prefix(trimmed, "#") {
+			continue
+		}
+		after_hash := strings.trim_space(trimmed[1:])
+		if !strings.has_prefix(after_hash, "include") {
+			continue
+		}
+		rest := strings.trim_space(after_hash[len("include"):])
+		if len(rest) < 3 {
+			continue
+		}
+		close_ch: u8
+		if rest[0] == '<' {
+			close_ch = '>'
+		} else if rest[0] == '"' {
+			close_ch = '"'
+		} else {
+			continue
+		}
+		end_idx := strings.index_byte(rest[1:], close_ch)
+		if end_idx <= 0 {
+			continue
+		}
+		inc := strings.trim_space(rest[1 : 1 + end_idx])
+		for banned in forbidden_headers {
+			if strings.has_suffix(banned, "/") {
+				if strings.has_prefix(inc, banned) {
+					return inc, Line_Number(line_index), true
+				}
+			} else if inc == banned {
+				return inc, Line_Number(line_index), true
+			}
+		}
+	}
+	return "", Line_Number(0), false
+}
+
+// formula_source_find_host_import forbids host-OS Formula imports (`formula:os`,
+// `formula:linux`, `formula:windows`, `formula:net`, `formula:http`,
+// `formula:socket`, `formula:tls`, `formula:threads`, `formula:elf_wrapper`,
+// or legacy `core:*`) in freestanding Formula sources under pkgs/ unless the
+// file starts with `#+build !freestanding`.
+formula_source_find_host_import :: proc "contextless" (source: string) -> (line_number: Line_Number, forbidden: bool) {
+	if strings.has_prefix(source, "#+build !freestanding") {
+		return Line_Number(0), false
+	}
+	banned_imports := [10]string{
+		"\"formula:os\"",
+		"\"formula:linux\"",
+		"\"formula:windows\"",
+		"\"formula:net\"",
+		"\"formula:http\"",
+		"\"formula:socket\"",
+		"\"formula:tls\"",
+		"\"formula:threads\"",
+		"\"formula:elf_wrapper\"",
+		"\"core:",
+	}
+	line_index := 0
+	remaining := source
+	for {
+		raw_line, has_line := next_line(&remaining)
+		if !has_line do break
+		line_index += 1
+		trimmed := strings.trim_space(raw_line)
+		if !strings.has_prefix(trimmed, "import ") {
+			continue
+		}
+		for banned in banned_imports {
+			if strings.contains(trimmed, banned) {
+				return Line_Number(line_index), true
+			}
+		}
+	}
+	return Line_Number(0), false
+}
+
+// ============================================================================
+// Package metadata validators (module.txt, recipe, manifest, pins)
+// ============================================================================
+
+// module_txt_check verifies that module.txt declares `name: <pkg_name>` and `library: yes|no`.
+module_txt_check :: proc(arena: ^memory.Arena, content: string, expected_name: string) -> string {
+	found_name := false
+	found_library := false
+	remaining := content
+	for {
+		raw_line, has_line := next_line(&remaining)
+		if !has_line do break
+		trimmed := strings.trim_space(raw_line)
+		if len(trimmed) == 0 || strings.has_prefix(trimmed, "#") {
+			continue
+		}
+		if strings.has_prefix(trimmed, "name:") {
+			actual := strings.trim_space(trimmed[len("name:"):])
+			if actual != expected_name {
+				v := [2]format.Value{format.value(actual), format.value(expected_name)}
+				return fmt_text(arena, "module.txt declares name `{}`, expected `{}`", v[:])
+			}
+			found_name = true
+		} else if strings.has_prefix(trimmed, "library:") {
+			val := strings.trim_space(trimmed[len("library:"):])
+			if val != "yes" && val != "no" {
+				v := [1]format.Value{format.value(val)}
+				return fmt_text(arena, "module.txt library must be `yes` or `no`, found `{}`", v[:])
+			}
+			found_library = true
+		}
+	}
+	if !found_name {
+		return "module.txt is missing `name: <package>`"
+	}
+	if !found_library {
+		return "module.txt is missing `library: yes|no`"
+	}
+	return ""
+}
+
+// recipe_check validates the recipe of package `name` and returns its pinned archive and hash.
+recipe_check :: proc(arena: ^memory.Arena, content: string, name: string, package_dir: string) -> (pin: Recipe_Pin, problem: string) {
+	seen: [17]int
+	remaining := content
+	line_number := 0
+	for {
+		raw_line, has_line := next_line(&remaining)
+		if !has_line do break
+		line_number += 1
+		trimmed := strings.trim_space(raw_line)
+		if len(trimmed) == 0 || strings.has_prefix(trimmed, "#") {
+			continue
+		}
+		colon := strings.index_string(trimmed, ": ")
+		if colon <= 0 {
+			v := [1]format.Value{format.value(line_number)}
+			return {}, fmt_text(arena, "line {} has no `key: value` form", v[:])
+		}
+		word := trimmed[:colon]
+		value := strings.trim_space(trimmed[colon + 2:])
+		key, known := recipe_key_from_word(word)
+		if !known {
+			v := [2]format.Value{format.value(line_number), format.value(word)}
+			return {}, fmt_text(arena, "line {} has the unknown key `{}`", v[:])
+		}
+		if len(value) == 0 {
+			v := [1]format.Value{format.value(line_number)}
+			return {}, fmt_text(arena, "line {} has no value", v[:])
+		}
+		seen[int(key)] += 1
+		switch key {
+		case .Recipe:
+			if value != name {
+				v := [2]format.Value{format.value(value), format.value(name)}
+				return {}, fmt_text(arena, "the recipe is `{}`, expected `{}`", v[:])
+			}
+		case .Source:
+			pin.source = value
+		case .Source_Hash:
+			if len(value) != SOURCE_HASH_LENGTH || !strings.has_prefix(value, "sha256-") {
+				v := [1]format.Value{format.value(value)}
+				return {}, fmt_text(arena, "the source hash `{}` is not `sha256-` and 44 characters of base64", v[:])
+			}
+			pin.source_hash = Source_Hash(value)
+		case .Unpack:
+			if value != "tar.gz" && value != "zip" {
+				v := [1]format.Value{format.value(value)}
+				return {}, fmt_text(arena, "unpack must be `tar.gz` or `zip`, found `{}`", v[:])
+			}
+		case .Runtime:
+			if value != "thin_libc" {
+				v := [1]format.Value{format.value(value)}
+				return {}, fmt_text(arena, "the runtime must be `thin_libc`, found `{}`", v[:])
+			}
+		case .Manifest:
+			expected_manifest := concat_strings(arena, []string{name, ".manifest"})
+			if value != expected_manifest {
+				v := [2]format.Value{format.value(name), format.value(value)}
+				return {}, fmt_text(arena, "the manifest must be `{}.manifest`, found `{}`", v[:])
+			}
+			if strings.contains(value, "..") || strings.has_prefix(value, "/") {
+				v := [2]format.Value{format.value(line_number), format.value(value)}
+				return {}, fmt_text(arena, "line {} names `{}` outside the folder of the package", v[:])
+			}
+			if !os.path_exists(join2(arena, package_dir, value)) {
+				v := [2]format.Value{format.value(line_number), format.value(value)}
+				return {}, fmt_text(arena, "line {} names `{}`, which the package does not have", v[:])
+			}
+		case .Patch, .Adapter, .Force_Include, .Include:
+			if strings.contains(value, "..") || strings.has_prefix(value, "/") {
+				v := [2]format.Value{format.value(line_number), format.value(value)}
+				return {}, fmt_text(arena, "line {} names `{}` outside the folder of the package", v[:])
+			}
+			if !os.path_exists(join2(arena, package_dir, value)) {
+				v := [2]format.Value{format.value(line_number), format.value(value)}
+				return {}, fmt_text(arena, "line {} names `{}`, which the package does not have", v[:])
+			}
+		case .Version, .License, .Root, .Compile, .Define, .Flag, .Test:
+		}
+	}
+	for key in Recipe_Key {
+		if key in RECIPE_SINGLE_KEY_SET && seen[int(key)] != 1 {
+			v := [2]format.Value{format.value(recipe_key_word(key)), format.value(seen[int(key)])}
+			return {}, fmt_text(arena, "the key `{}` must appear once, found {}", v[:])
+		}
+	}
+	return pin, ""
+}
+
+// manifest_module_check verifies that a manifest describes the expected module name.
+manifest_module_check :: proc(arena: ^memory.Arena, content: string, name: string) -> string {
+	remaining := content
+	for {
+		raw_line, has_line := next_line(&remaining)
+		if !has_line do break
+		trimmed := strings.trim_space(raw_line)
+		if strings.has_prefix(trimmed, "module:") {
+			actual := strings.trim_space(trimmed[len("module:"):])
+			if actual != name {
+				v := [2]format.Value{format.value(actual), format.value(name)}
+				return fmt_text(arena, "the manifest describes the module `{}`, expected `{}`", v[:])
+			}
+			return ""
+		}
+	}
+	return "the manifest has no `module:` line"
+}
+
+// lex_pins_check refuses a hash in a Lex file: the recipe is the only place
+// for the hash of an upstream source.
+lex_pins_check :: proc "contextless" (content: string) -> string {
+	if strings.contains(content, "sha256-") {
+		return "holds a source hash; the recipe is its only place"
+	}
+	return ""
+}
+
+// ============================================================================
+// Changelog, roadmap, and intent index validators
+// ============================================================================
+
+// changelog_fragment_name_check validates `<yyyymmdd-hhmmss>-<subject>.md`.
+changelog_fragment_name_check :: proc "contextless" (name: string) -> string {
+	if !strings.has_suffix(name, ".md") {
+		return "fragment file name must end with `.md`"
+	}
+	stem := name[:len(name) - 3]
+	if len(stem) < 17 || stem[8] != '-' || stem[15] != '-' {
+		return "fragment file name must match `<yyyymmdd-hhmmss>-<subject>.md`"
+	}
+	for index in 0 ..< 15 {
+		if index == 8 {
+			continue
+		}
+		ch := stem[index]
+		if ch < '0' || ch > '9' {
+			return "fragment timestamp must contain only ASCII digits"
+		}
+	}
+	subject := stem[16:]
+	if len(subject) == 0 || len(subject) > CHANGELOG_SUBJECT_LIMIT {
+		return "fragment subject must be 1 to 48 bytes"
+	}
+	for index in 0 ..< len(subject) {
+		ch := subject[index]
+		is_lower := ch >= 'a' && ch <= 'z'
+		is_digit := ch >= '0' && ch <= '9'
+		if !is_lower && !is_digit && ch != '-' {
+			return "fragment subject must contain only lowercase letters, digits, and `-`"
+		}
+	}
+	return ""
+}
+
+// changelog_fragment_content_check validates `type: <type>`, blank line 2, and entry text.
+changelog_fragment_content_check :: proc(arena: ^memory.Arena, content: string) -> string {
+	remaining := content
+	line0, ok0 := next_line(&remaining)
+	line1, ok1 := next_line(&remaining)
+	line2, ok2 := next_line(&remaining)
+	if !ok0 || !ok1 || !ok2 {
+		return "fragment must contain at least 3 lines (`type: <type>`, blank line, entry)"
+	}
+	if !strings.has_prefix(line0, "type: ") {
+		return "line 1 must start with `type: `"
+	}
+	kind_text := line0[len("type: "):]
+	if !changelog_type_valid(kind_text) {
+		v := [1]format.Value{format.value(kind_text)}
+		return fmt_text(arena, "unknown changelog type `{}`", v[:])
+	}
+	if len(line1) != 0 {
+		return "line 2 must be empty"
+	}
+	if len(strings.trim_space(line2)) == 0 {
+		return "line 3 must hold the entry summary"
+	}
+	return ""
+}
+
+// roadmap_content_check verifies `# Roadmap`, `## Now`, `## Next`, `## Later` in order.
+roadmap_content_check :: proc(arena: ^memory.Arena, content: string) -> string {
+	required_headings := [4]string{
+		"# Roadmap",
+		"## Now",
+		"## Next",
+		"## Later",
+	}
+	next_required := 0
+	remaining := content
+	for {
+		raw_line, has_line := next_line(&remaining)
+		if !has_line do break
+		trimmed := strings.trim_space(raw_line)
+		if next_required < len(required_headings) && trimmed == required_headings[next_required] {
+			next_required += 1
+		}
+	}
+	if next_required < len(required_headings) {
+		v := [1]format.Value{format.value(required_headings[next_required])}
+		return fmt_text(arena, "ROADMAP.md is missing required heading `{}` in canonical order", v[:])
+	}
+	return ""
+}
+
+// intent_index_check verifies src/md/README.md lists every other Markdown file under src/md/.
+intent_index_check :: proc(arena: ^memory.Arena, root: string, problems: ^collections.Dynamic_Array(string)) {
+	md_dir := join2(arena, root, "src/md")
+	readme_path := join2(arena, md_dir, "README.md")
+	readme_bytes, readme_ok := os.read_entire_file(arena, readme_path)
+	if !readme_ok {
+		v := [1]format.Value{format.value(readme_path)}
+		_ = collections.array_append(problems, fmt_text(arena, "cannot read {}", v[:]))
+		return
+	}
+	readme := string(readme_bytes)
+	if !strings.contains(readme, "## File Index") {
+		v := [1]format.Value{format.value(readme_path)}
+		_ = collections.array_append(problems, fmt_text(arena, "{} is missing `## File Index`", v[:]))
+	}
+	entries, list_ok := os.list_directory(arena, md_dir)
+	if !list_ok {
+		v := [1]format.Value{format.value(md_dir)}
+		_ = collections.array_append(problems, fmt_text(arena, "cannot list {}", v[:]))
+		return
+	}
+	for entry in entries {
+		if entry.is_directory || !strings.has_suffix(entry.name, ".md") || entry.name == "README.md" {
+			continue
+		}
+		needle := concat_strings(arena, []string{"(", entry.name, ")"})
+		if !strings.contains(readme, needle) {
+			v := [2]format.Value{format.value(readme_path), format.value(entry.name)}
+			_ = collections.array_append(problems, fmt_text(arena, "{} does not index `{}`", v[:]))
+		}
+	}
+}
+
+@(private = "file")
+check_package_tree :: proc(arena: ^memory.Arena, pkg_dir: string, problems: ^collections.Dynamic_Array(string)) {
+	entries, list_ok := os.list_directory(arena, pkg_dir)
+	if !list_ok {
+		v := [1]format.Value{format.value(pkg_dir)}
+		_ = collections.array_append(problems, fmt_text(arena, "cannot list {}", v[:]))
+		return
+	}
+	for entry in entries {
+		if len(entry.name) == 0 || entry.name[0] == '.' {
+			continue
+		}
+		full_path := join2(arena, pkg_dir, entry.name)
+		if entry.is_directory {
+			check_package_tree(arena, full_path, problems)
+			continue
+		}
+		if strings.has_suffix(entry.name, ".odin") {
+			v := [1]format.Value{format.value(full_path)}
+			_ = collections.array_append(problems, fmt_text(arena, "{} uses legacy `.odin` source; packages must be pure C or Formula", v[:]))
+			continue
+		}
+		is_c_file := strings.has_suffix(entry.name, ".c") || strings.has_suffix(entry.name, ".h")
+		is_fm_file := strings.has_suffix(entry.name, ".fm")
+		if !is_c_file && !is_fm_file {
+			continue
+		}
+		bytes, read_ok := os.read_entire_file(arena, full_path)
+		if !read_ok {
+			v := [1]format.Value{format.value(full_path)}
+			_ = collections.array_append(problems, fmt_text(arena, "cannot read {}", v[:]))
+			continue
+		}
+		text := string(bytes)
+		if is_c_file {
+			if header, line_no, banned := source_find_forbidden_posix_include(text); banned {
+				v := [3]format.Value{format.value(full_path), format.value(int(line_no)), format.value(header)}
+				_ = collections.array_append(problems, fmt_text(arena, "{}:{} includes forbidden POSIX header `{}`", v[:]))
+			}
+		} else if is_fm_file {
+			if line_no, banned := formula_source_find_host_import(text); banned {
+				v := [2]format.Value{format.value(full_path), format.value(int(line_no))}
+				_ = collections.array_append(problems, fmt_text(arena, "{}:{} imports host OS module in freestanding package", v[:]))
+			}
+		}
+	}
+}
+
+@(private = "file")
+check_c_package :: proc(
+	arena: ^memory.Arena,
+	name: string,
+	package_dir: string,
+	recipe: string,
+	pins: ^collections.Hash_Map(string, Source_Hash),
+	problems: ^collections.Dynamic_Array(string),
+) {
+	pin, issue := recipe_check(arena, recipe, name, package_dir)
+	if len(issue) > 0 {
+		v := [3]format.Value{format.value(name), format.value(name), format.value(issue)}
+		_ = collections.array_append(problems, fmt_text(arena, "pkgs/{}/{}.recipe: {}", v[:]))
+		return
+	}
+	if known, found := collections.map_get(pins, pin.source); found && known != pin.source_hash {
+		v := [5]format.Value{
+			format.value(name), format.value(name), format.value(pin.source),
+			format.value(string(pin.source_hash)), format.value(string(known)),
+		}
+		_ = collections.array_append(problems, fmt_text(arena, "pkgs/{}/{}.recipe pins {} with {}; another recipe pins it with {}", v[:]))
+	} else if !found {
+		_ = collections.map_set(pins, pin.source, pin.source_hash)
+	}
+	manifest_path := join2(arena, package_dir, concat_strings(arena, []string{name, ".manifest"}))
+	if manifest_bytes, m_ok := os.read_entire_file(arena, manifest_path); m_ok {
+		if manifest_issue := manifest_module_check(arena, string(manifest_bytes), name); len(manifest_issue) > 0 {
+			v := [3]format.Value{format.value(name), format.value(name), format.value(manifest_issue)}
+			_ = collections.array_append(problems, fmt_text(arena, "pkgs/{}/{}.manifest: {}", v[:]))
+		}
+	}
+	entry_path := join2(arena, package_dir, concat_strings(arena, []string{name, "_entry.c"}))
+	if !os.path_exists(entry_path) {
+		v := [2]format.Value{format.value(name), format.value(name)}
+		_ = collections.array_append(problems, fmt_text(arena, "pkgs/{} has no `{}_entry.c`", v[:]))
+	}
+	if os.path_exists(join2(arena, package_dir, "module.txt")) {
+		v := [1]format.Value{format.value(name)}
+		_ = collections.array_append(problems, fmt_text(arena, "pkgs/{} is a C package: its recipe and its manifest replace `module.txt`", v[:]))
+	}
+}
+
+// check_repository validates top-level files, every package under pkgs/,
+// zero-POSIX source compliance, changelog.d/, ROADMAP.md, and src/md/.
+check_repository :: proc(arena: ^memory.Arena, root: string, phases: Check_Phases = ALL_CHECK_PHASES) -> []string {
+	problems := collections.array_make(arena, string)
+
+	if .Root_Files in phases {
+		required_root_files := [9]string{
+			"README.md",
+			"CHANGELOG.md",
+			"ROADMAP.md",
+			"AGENTS.md",
+			"flake.nix",
+			"project.lex",
+			"pins.lex",
+			"changelog.d/README.md",
+			"src/md/README.md",
+		}
+		for rel in required_root_files {
+			if !os.path_exists(join2(arena, root, rel)) {
+				v := [1]format.Value{format.value(rel)}
+				_ = collections.array_append(&problems, fmt_text(arena, "missing required file `{}`", v[:]))
+			}
+		}
+		if root_pins_bytes, pins_ok := os.read_entire_file(arena, join2(arena, root, "pins.lex")); pins_ok {
+			if issue := lex_pins_check(string(root_pins_bytes)); len(issue) > 0 {
+				v := [1]format.Value{format.value(issue)}
+				_ = collections.array_append(&problems, fmt_text(arena, "pins.lex {}", v[:]))
+			}
+		}
+	}
+
+	if .Packages in phases {
+		glue_dir := join2(arena, root, "glue")
+		if os.path_exists(glue_dir) {
+			check_package_tree(arena, glue_dir, &problems)
+		}
+		pins := collections.map_make(arena, string, Source_Hash, collections.hash_string, collections.equal_string)
+		required_pkg_files := [2]string{"project.lex", "pins.lex"}
+
+		packages, pkg_err := discover_packages(arena, root)
+		if len(pkg_err) > 0 {
+			_ = collections.array_append(&problems, pkg_err)
+		} else if len(packages) == 0 {
+			_ = collections.array_append(&problems, "pkgs/ contains no package directories")
+		} else {
+			for pkg_name in packages {
+				pkg_dir := join3(arena, root, "pkgs", pkg_name)
+				for req in required_pkg_files {
+					if !os.path_exists(join2(arena, pkg_dir, req)) {
+						v := [2]format.Value{format.value(pkg_name), format.value(req)}
+						_ = collections.array_append(&problems, fmt_text(arena, "pkgs/{} is missing `{}`", v[:]))
+					}
+				}
+				if pins_bytes, p_ok := os.read_entire_file(arena, join2(arena, pkg_dir, "pins.lex")); p_ok {
+					if issue := lex_pins_check(string(pins_bytes)); len(issue) > 0 {
+						v := [2]format.Value{format.value(pkg_name), format.value(issue)}
+						_ = collections.array_append(&problems, fmt_text(arena, "pkgs/{}/pins.lex {}", v[:]))
+					}
+				}
+				recipe_path := join2(arena, pkg_dir, concat_strings(arena, []string{pkg_name, ".recipe"}))
+				if recipe_bytes, r_ok := os.read_entire_file(arena, recipe_path); r_ok {
+					check_c_package(arena, pkg_name, pkg_dir, string(recipe_bytes), &pins, &problems)
+				} else {
+					mod_txt_path := join2(arena, pkg_dir, "module.txt")
+					if mod_bytes, m_ok := os.read_entire_file(arena, mod_txt_path); m_ok {
+						if issue := module_txt_check(arena, string(mod_bytes), pkg_name); len(issue) > 0 {
+							v := [2]format.Value{format.value(pkg_name), format.value(issue)}
+							_ = collections.array_append(&problems, fmt_text(arena, "pkgs/{}: {}", v[:]))
+						}
+					} else {
+						v := [2]format.Value{format.value(pkg_name), format.value(pkg_name)}
+						_ = collections.array_append(&problems, fmt_text(arena, "pkgs/{} has no `{}.recipe` and no `module.txt`", v[:]))
+					}
+				}
+				check_package_tree(arena, pkg_dir, &problems)
+			}
+		}
+	}
+
+	if .Roadmap in phases {
+		if roadmap_bytes, rm_ok := os.read_entire_file(arena, join2(arena, root, "ROADMAP.md")); rm_ok {
+			if issue := roadmap_content_check(arena, string(roadmap_bytes)); len(issue) > 0 {
+				_ = collections.array_append(&problems, issue)
+			}
+		}
+	}
+
+	if .Changelog in phases {
+		cl_dir := join2(arena, root, "changelog.d")
+		if cl_entries, cl_ok := os.list_directory(arena, cl_dir); cl_ok {
+			for entry in cl_entries {
+				if entry.is_directory || entry.name == "README.md" {
+					continue
+				}
+				if name_issue := changelog_fragment_name_check(entry.name); len(name_issue) > 0 {
+					v := [2]format.Value{format.value(entry.name), format.value(name_issue)}
+					_ = collections.array_append(&problems, fmt_text(arena, "changelog.d/{}: {}", v[:]))
+				}
+				frag_path := join2(arena, cl_dir, entry.name)
+				if frag_bytes, f_ok := os.read_entire_file(arena, frag_path); f_ok {
+					if content_issue := changelog_fragment_content_check(arena, string(frag_bytes)); len(content_issue) > 0 {
+						v := [2]format.Value{format.value(entry.name), format.value(content_issue)}
+						_ = collections.array_append(&problems, fmt_text(arena, "changelog.d/{}: {}", v[:]))
+					}
+				}
+			}
+		}
+	}
+
+	if .Intent in phases {
+		intent_index_check(arena, root, &problems)
+	}
+
+	return collections.array_slice(&problems)
+}

@@ -1,0 +1,406 @@
+// The test of the module of miniaudio: the refusals first, then a sine and a
+// constant signal through the linear resampler of miniaudio, and the mix of
+// known signals with a gain and the clip to 16 bits.
+module lexpkgs_tests
+
+import "formula:math"
+import "formula:memory"
+import "formula:os"
+import "formula:testing"
+import harness "harness.fm"
+import "modus:contract/call_outcome"
+import "modus:contract/errors"
+import module "modus:contract/module"
+
+Miniaudio_Exports :: struct {
+	resample:       rawptr,
+	mix:            rawptr,
+	version_number: proc "c" () -> i64,
+}
+
+miniaudio_exports :: proc(loaded: harness.Loaded_Module) -> Miniaudio_Exports {
+	return Miniaudio_Exports{
+		resample       = harness.export_of(loaded, "miniaudio_resample"),
+		mix            = harness.export_of(loaded, "miniaudio_mix"),
+		version_number = transmute(proc "c" () -> i64)harness.export_of(loaded, "miniaudio_version_number"),
+	}
+}
+
+miniaudio_call_resample :: proc(exports: Miniaudio_Exports, source, destination: ^module.Table_Place, channels, source_rate, destination_rate: i64, arena: ^module.Table_Place, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.resample, harness.ptr_arg(source), harness.ptr_arg(destination), u64(channels), u64(source_rate), u64(destination_rate), harness.ptr_arg(arena), harness.ptr_arg(error))
+}
+
+miniaudio_call_mix :: proc(exports: Miniaudio_Exports, source, destination: ^module.Table_Place, channels, gain: i64, error: ^errors.Error_Record) -> harness.Answer {
+	return harness.call_c_answer(exports.mix, harness.ptr_arg(source), harness.ptr_arg(destination), u64(channels), u64(gain), harness.ptr_arg(error))
+}
+
+// Plan value: the arena of one resampler of 8 channels, with room to spare.
+MINIAUDIO_TEST_ARENA_BYTES :: 64 << 10
+
+// The gain of 1 in the fixed-point unit of miniaudio_mix (1/256).
+MINIAUDIO_TEST_GAIN_UNITY :: 256
+
+// Plan value: the frames at the start of an output that the test does not
+// measure. The low-pass filter of order 4 of the resampler starts from
+// silence, so its first outputs rise to the signal.
+MINIAUDIO_TEST_SETTLE_FRAMES :: 200
+
+miniaudio_bytes_of :: proc "contextless" (samples: []i16) -> []u8 {
+	return ([^]u8)(raw_data(samples))[:len(samples) * size_of(i16)]
+}
+
+miniaudio_expected_frames :: proc "contextless" (input_frames: u64, source_rate: u64, destination_rate: u64) -> u64 {
+	divisor := source_rate
+	other := destination_rate
+	for other != 0 {
+		divisor, other = other, divisor % other
+	}
+	rate_in := source_rate / divisor
+	rate_out := destination_rate / divisor
+	output := input_frames * rate_out / rate_in
+	needed := 1 + output * (rate_in / rate_out) + output * (rate_in % rate_out) / rate_out
+	if needed <= input_frames {
+		output += 1
+	}
+	return output
+}
+
+miniaudio_resample_samples :: proc(
+	mem_arena: ^memory.Arena,
+	exports: Miniaudio_Exports,
+	source: []i16,
+	channels: i64,
+	source_rate: i64,
+	destination_rate: i64,
+	ma_arena: []u8,
+) -> (destination: []i16, answer: harness.Answer, error: errors.Error_Record) {
+	frames := u64(len(source)) / u64(channels)
+	capacity := miniaudio_expected_frames(frames, u64(source_rate), u64(destination_rate)) * u64(channels)
+	dst_slice, _ := memory.arena_allocate_slice(mem_arena, i16, int(capacity))
+	destination = dst_slice
+	source_place := harness.place_read(miniaudio_bytes_of(source))
+	destination_place := harness.place_append(miniaudio_bytes_of(destination))
+	arena_place := harness.place_read(ma_arena)
+	answer = miniaudio_call_resample(exports, &source_place, &destination_place, channels, source_rate, destination_rate, &arena_place, &error)
+	destination = destination[:destination_place.count / size_of(i16)]
+	return
+}
+
+@(private = "file")
+round_f64_i16 :: proc "contextless" (v: f64) -> i16 {
+	return i16(v + 0.5) if v >= 0.0 else i16(v - 0.5)
+}
+
+miniaudio_sine :: proc(mem_arena: ^memory.Arena, frames: int, frequency: f64, rate: f64, amplitude: f64) -> []i16 {
+	samples, _ := memory.arena_allocate_slice(mem_arena, i16, frames)
+	for i in 0 ..< frames {
+		samples[i] = round_f64_i16(amplitude * math.sine(math.Turns(frequency * f64(i) / rate)))
+	}
+	return samples
+}
+
+miniaudio_measured_frequency :: proc "contextless" (samples: []i16, rate: f64) -> (frequency: f64, crossings: int) {
+	first := -1.0
+	last := -1.0
+	for index in MINIAUDIO_TEST_SETTLE_FRAMES ..< len(samples) - 1 {
+		before := f64(samples[index])
+		after := f64(samples[index + 1])
+		if before < 0.0 && after >= 0.0 {
+			at := f64(index) + before / (before - after)
+			if first < 0.0 do first = at
+			last = at
+			crossings += 1
+		}
+	}
+	if crossings < 2 {
+		return 0.0, crossings
+	}
+	return f64(crossings - 1) * rate / (last - first), crossings
+}
+
+miniaudio_peak :: proc "contextless" (samples: []i16) -> int {
+	peak := 0
+	for sample in samples[MINIAUDIO_TEST_SETTLE_FRAMES:] {
+		v := int(sample)
+		if v < 0 do v = -v
+		if v > peak do peak = v
+	}
+	return peak
+}
+
+miniaudio_builds_freestanding :: proc(t: ^testing.T) {
+	harness.expect_freestanding(t, .Miniaudio)
+}
+
+miniaudio_refuses_bad_arguments :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Miniaudio)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(2 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate miniaudio work arena") do return
+	defer harness.free_arena(work_backing)
+
+	ma_arena, a_ok := os.memory_allocate(MINIAUDIO_TEST_ARENA_BYTES)
+	if !harness.expect_msg(t, a_ok, "allocate miniaudio arena") do return
+	defer _ = os.memory_free(ma_arena)
+
+	exports := miniaudio_exports(loaded)
+	resample := harness.export_number(loaded, "miniaudio_resample")
+	mix := harness.export_number(loaded, "miniaudio_mix")
+
+	source, _ := memory.arena_allocate_slice(&work_arena, i16, 64)
+	for i in 0 ..< len(source) {
+		source[i] = i16(i * 100)
+	}
+	source_bytes := miniaudio_bytes_of(source)
+	output, _ := memory.arena_allocate_bytes(&work_arena, 4096, 8)
+	arena_place := harness.place_read(ma_arena)
+	error: errors.Error_Record
+
+	// An empty input.
+	source_place := harness.place_read(source_bytes[:0])
+	output_place := harness.place_append(output)
+	answer := miniaudio_call_resample(exports, &source_place, &output_place, 2, 44100, 48000, &arena_place, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Empty, 1, resample)
+
+	// A count of bytes that is not whole frames of 2 channels.
+	source_place = harness.place_read(source_bytes[:6])
+	answer = miniaudio_call_resample(exports, &source_place, &output_place, 2, 44100, 48000, &arena_place, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Not_Multiple, 1, resample)
+	_ = harness.expect_val(t, error.value, i64(6))
+	_ = harness.expect_val(t, error.limit, i64(4))
+	_ = harness.expect_val(t, error.found, i64(2))
+
+	// Samples at an odd address.
+	source_place = harness.place_read(source_bytes[1:9])
+	answer = miniaudio_call_resample(exports, &source_place, &output_place, 2, 44100, 48000, &arena_place, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Not_Multiple, 1, resample)
+	_ = harness.expect_val(t, error.limit, i64(2))
+	_ = harness.expect_val(t, error.found, i64(1))
+
+	// Channels and rates out of range.
+	source_place = harness.place_read(source_bytes)
+	answer = miniaudio_call_resample(exports, &source_place, &output_place, 0, 44100, 48000, &arena_place, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Out_Of_Range, 3, resample)
+	_ = harness.expect_val(t, error.limit, i64(1))
+	answer = miniaudio_call_resample(exports, &source_place, &output_place, 9, 44100, 48000, &arena_place, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Out_Of_Range, 3, resample)
+	_ = harness.expect_val(t, error.value, i64(9))
+	_ = harness.expect_val(t, error.limit, i64(8))
+	answer = miniaudio_call_resample(exports, &source_place, &output_place, 2, 7999, 48000, &arena_place, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Out_Of_Range, 4, resample)
+	_ = harness.expect_val(t, error.limit, i64(8000))
+	answer = miniaudio_call_resample(exports, &source_place, &output_place, 2, 44100, 192001, &arena_place, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Out_Of_Range, 5, resample)
+	_ = harness.expect_val(t, error.limit, i64(192000))
+
+	// An output too small.
+	needed := i64(miniaudio_expected_frames(32, 44100, 48000) * 4)
+	small_output := harness.place_append(output[:needed - 4])
+	answer = miniaudio_call_resample(exports, &source_place, &small_output, 2, 44100, 48000, &arena_place, &error)
+	_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Too_Small, 2, resample)
+	_ = harness.expect_val(t, error.value, needed - 4)
+	_ = harness.expect_val(t, error.limit, needed)
+	_ = harness.expect_val(t, small_output.count, u64(0))
+
+	// An arena of no byte, and an arena too small for the resampler.
+	empty_arena := harness.place_read(ma_arena[:0])
+	answer = miniaudio_call_resample(exports, &source_place, &output_place, 2, 44100, 48000, &empty_arena, &error)
+	_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Full, 6, resample)
+	small_arena := harness.place_read(ma_arena[:128])
+	answer = miniaudio_call_resample(exports, &source_place, &output_place, 2, 44100, 48000, &small_arena, &error)
+	_ = harness.expect_refusal(t, answer, error, .Budget_Or_Capacity_Exhausted, .Full, 6, resample)
+	_ = harness.expect_val(t, error.value, i64(128))
+	_ = harness.expect_val(t, output_place.count, u64(0))
+
+	// A place with no address and a capacity names no memory.
+	no_memory := module.Table_Place{address = 0, count = 0, capacity = 16}
+	answer = miniaudio_call_resample(exports, &source_place, &no_memory, 2, 44100, 48000, &arena_place, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Address, 2, resample)
+
+	// Mix refusals.
+	destination, _ := memory.arena_allocate_slice(&work_arena, i16, 64)
+	destination_bytes := miniaudio_bytes_of(destination)
+	destination_place := harness.place_read(destination_bytes)
+	source_place = harness.place_read(source_bytes[:0])
+	answer = miniaudio_call_mix(exports, &source_place, &destination_place, 2, MINIAUDIO_TEST_GAIN_UNITY, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Empty, 1, mix)
+	source_place = harness.place_read(source_bytes)
+	answer = miniaudio_call_mix(exports, &source_place, &destination_place, 2, -1, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Out_Of_Range, 4, mix)
+	_ = harness.expect_val(t, error.limit, i64(0))
+	answer = miniaudio_call_mix(exports, &source_place, &destination_place, 2, 32768, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Out_Of_Range, 4, mix)
+	_ = harness.expect_val(t, error.limit, i64(32767))
+	answer = miniaudio_call_mix(exports, &source_place, &destination_place, 9, MINIAUDIO_TEST_GAIN_UNITY, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Out_Of_Range, 3, mix)
+	odd_destination := harness.place_read(destination_bytes[:10])
+	answer = miniaudio_call_mix(exports, &source_place, &odd_destination, 2, MINIAUDIO_TEST_GAIN_UNITY, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Not_Multiple, 2, mix)
+	short_destination := harness.place_read(destination_bytes[:64])
+	answer = miniaudio_call_mix(exports, &source_place, &short_destination, 2, MINIAUDIO_TEST_GAIN_UNITY, &error)
+	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Value, 2, mix)
+	_ = harness.expect_val(t, errors.Unit(error.unit), errors.Unit.Frames)
+	_ = harness.expect_val(t, error.value, i64(16))
+	_ = harness.expect_val(t, error.limit, i64(32))
+	for sample in destination {
+		_ = harness.expect_val(t, sample, i16(0))
+	}
+}
+
+miniaudio_resamples_real_signals :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Miniaudio)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(16 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate miniaudio work arena") do return
+	defer harness.free_arena(work_backing)
+
+	ma_arena, a_ok := os.memory_allocate(MINIAUDIO_TEST_ARENA_BYTES)
+	if !harness.expect_msg(t, a_ok, "allocate miniaudio arena") do return
+	defer _ = os.memory_free(ma_arena)
+
+	exports := miniaudio_exports(loaded)
+	_ = harness.expect_val(t, exports.version_number(), i64(1121))
+
+	AMPLITUDE :: 16000.0
+	sine := miniaudio_sine(&work_arena, 44100, 1000.0, 44100.0, AMPLITUDE)
+	up, answer, _ := miniaudio_resample_samples(&work_arena, exports, sine, 1, 44100, 48000, ma_arena)
+	if !harness.expect_val(t, answer.outcome, call_outcome.Call_Outcome.Succeeded) do return
+	_ = harness.expect_val(t, len(up), int(miniaudio_expected_frames(44100, 44100, 48000)))
+	_ = harness.expect_val(t, len(up), 48000)
+	_ = harness.expect_val(t, answer.value, i64(len(up) * size_of(i16)))
+
+	down, down_answer, _ := miniaudio_resample_samples(&work_arena, exports, up, 1, 48000, 44100, ma_arena)
+	if !harness.expect_val(t, down_answer.outcome, call_outcome.Call_Outcome.Succeeded) do return
+	_ = harness.expect_val(t, len(down), int(miniaudio_expected_frames(48000, 48000, 44100)))
+	_ = harness.expect_val(t, len(down), 44100)
+
+	Measured :: struct {
+		name:    string,
+		samples: []i16,
+		rate:    f64,
+	}
+	measured_cases := [3]Measured{
+		{"input", sine, 44100.0},
+		{"at 48000 Hz", up, 48000.0},
+		{"back at 44100 Hz", down, 44100.0},
+	}
+	for measured in measured_cases {
+		frequency, _ := miniaudio_measured_frequency(measured.samples, measured.rate)
+		_ = harness.expect_msg(t, math.absolute(frequency - 1000.0) < 0.5, measured.name)
+		peak := miniaudio_peak(measured.samples)
+		_ = harness.expect_msg(t, math.absolute(f64(peak) - AMPLITUDE) < AMPLITUDE * 0.02, measured.name)
+	}
+
+	odd, odd_answer, _ := miniaudio_resample_samples(&work_arena, exports, sine[:1001], 1, 44100, 48000, ma_arena)
+	_ = harness.expect_val(t, odd_answer.outcome, call_outcome.Call_Outcome.Succeeded)
+	_ = harness.expect_val(t, len(odd), int(miniaudio_expected_frames(1001, 44100, 48000)))
+
+	Constant_Case :: struct {
+		source_rate:      i64,
+		destination_rate: i64,
+		level_steps:      int,
+	}
+	constant, _ := memory.arena_allocate_slice(&work_arena, i16, 2 * 19200)
+	for index in 0 ..< len(constant) / 2 {
+		constant[2 * index] = 10000
+		constant[2 * index + 1] = -20000
+	}
+	const_cases := [4]Constant_Case{
+		{44100, 48000, 2},
+		{48000, 44100, 2},
+		{8000, 192000, 400},
+		{192000, 8000, 400},
+	}
+	for item in const_cases {
+		frames := u64(len(constant) / 2)
+		result, result_answer, _ := miniaudio_resample_samples(&work_arena, exports, constant, 2, item.source_rate, item.destination_rate, ma_arena)
+		if !harness.expect_val(t, result_answer.outcome, call_outcome.Call_Outcome.Succeeded) do continue
+		result_frames := len(result) / 2
+		_ = harness.expect_val(t, u64(result_frames), miniaudio_expected_frames(frames, u64(item.source_rate), u64(item.destination_rate)))
+		ratio := int(item.destination_rate / item.source_rate)
+		if ratio < 1 do ratio = 1
+		settle := MINIAUDIO_TEST_SETTLE_FRAMES * ratio
+		if !harness.expect_msg(t, result_frames > 2 * settle, "enough frames past settle") do continue
+		for channel in 0 ..< 2 {
+			lowest := 32767
+			highest := -32768
+			for index in settle ..< result_frames {
+				sv := int(result[2 * index + channel])
+				if sv < lowest do lowest = sv
+				if sv > highest do highest = sv
+			}
+			level := int(constant[channel])
+			_ = harness.expect_msg(t, highest - lowest <= 3, "constant signal ripple <= 3")
+			_ = harness.expect_msg(t, math.absolute(lowest - level) <= item.level_steps && math.absolute(highest - level) <= item.level_steps, "constant signal level within bound")
+		}
+	}
+}
+
+miniaudio_mixes_known_signals :: proc(t: ^testing.T) {
+	loaded, ok := harness.package_load(t, .Miniaudio)
+	if !ok do return
+	defer harness.package_unload(loaded)
+
+	work_arena, work_backing, w_ok := harness.make_arena(2 * 1024 * 1024)
+	if !harness.expect_msg(t, w_ok, "allocate miniaudio mix arena") do return
+	defer harness.free_arena(work_backing)
+
+	exports := miniaudio_exports(loaded)
+
+	FRAMES :: 3000
+	first := miniaudio_sine(&work_arena, 2 * FRAMES, 440.0, 48000.0, 9000.0)
+	second := miniaudio_sine(&work_arena, 2 * FRAMES, 1000.0, 48000.0, 7000.0)
+	gains := [4]i64{MINIAUDIO_TEST_GAIN_UNITY, MINIAUDIO_TEST_GAIN_UNITY / 2, 3 * MINIAUDIO_TEST_GAIN_UNITY / 2, 0}
+	for gain in gains {
+		destination, _ := memory.arena_allocate_slice(&work_arena, i16, len(second))
+		for i in 0 ..< len(second) do destination[i] = second[i]
+		source_place := harness.place_read(miniaudio_bytes_of(first))
+		destination_place := harness.place_read(miniaudio_bytes_of(destination))
+		error: errors.Error_Record
+		answer := miniaudio_call_mix(exports, &source_place, &destination_place, 2, gain, &error)
+		if !harness.expect_msg(t, answer.outcome == .Succeeded && answer.value == FRAMES, "mix succeeded") do continue
+		wrong := 0
+		for index in 0 ..< len(destination) {
+			expected := i32(second[index]) + ((i32(first[index]) * i32(gain)) >> 8)
+			if i32(destination[index]) != expected do wrong += 1
+		}
+		_ = harness.expect_val(t, wrong, 0)
+	}
+
+	source := [8]i16{10000, -10000, 20000, -20000, 32767, -32768, 100, -100}
+	destination := [8]i16{30000, -30000, 20000, -20000, 32767, -32768, 32700, -32700}
+	expected := [8]i16{32767, -32768, 32767, -32768, 32767, -32768, 32767, -32768}
+	source_place := harness.place_read(miniaudio_bytes_of(source[:]))
+	destination_place := harness.place_read(miniaudio_bytes_of(destination[:]))
+	error: errors.Error_Record
+	answer := miniaudio_call_mix(exports, &source_place, &destination_place, 1, MINIAUDIO_TEST_GAIN_UNITY, &error)
+	_ = harness.expect_val(t, answer.outcome, call_outcome.Call_Outcome.Succeeded)
+	_ = harness.expect_val(t, answer.value, i64(len(source)))
+	for index in 0 ..< len(expected) {
+		_ = harness.expect_val(t, destination[index], expected[index])
+	}
+
+	loud := [4]i16{20000, -20000, 1000, -1000}
+	quiet := [4]i16{0, 0, 0, 0}
+	source_place = harness.place_read(miniaudio_bytes_of(loud[:]))
+	destination_place = harness.place_read(miniaudio_bytes_of(quiet[:]))
+	answer = miniaudio_call_mix(exports, &source_place, &destination_place, 2, 4 * MINIAUDIO_TEST_GAIN_UNITY, &error)
+	_ = harness.expect_val(t, answer.outcome, call_outcome.Call_Outcome.Succeeded)
+	_ = harness.expect_val(t, answer.value, i64(2))
+	_ = harness.expect_val(t, quiet[0], i16(32767))
+	_ = harness.expect_val(t, quiet[1], i16(-32768))
+	_ = harness.expect_val(t, quiet[2], i16(4000))
+	_ = harness.expect_val(t, quiet[3], i16(-4000))
+}
+
+// Fast math helper unit test runnable under `formula test tests/`.
+// run: run_miniaudio_unit_tests() == 0
+run_miniaudio_unit_tests :: proc() -> int {
+	if miniaudio_expected_frames(44100, 44100, 48000) != 48000 do return 1
+	if miniaudio_expected_frames(48000, 48000, 44100) != 44100 do return 2
+	return 0
+}

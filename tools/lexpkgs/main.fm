@@ -1,0 +1,266 @@
+// Automation tool for the lexpkgs modular library catalog.
+// Pure Formula (zero libc, zero Odin, zero mutable globals).
+//
+// Commands:
+//   list                List all catalog packages in sorted order.
+//   check               Validate package manifests, Lex files, zero-POSIX rules,
+//                       CHANGELOG.md, changelog.d/, ROADMAP.md, and src/md/.
+//   publish [package]   Print deterministic modustool build and QUIC publication
+//                       commands targeting cache.modus.systems:5010.
+//   test [name...]      Build each C package into a module of modus and run the
+//                       tests of tests/ with real data, or only the named tests.
+module lexpkgs_tool
+
+import chk "check.fm"
+import "formula:collections"
+import "formula:format"
+import "formula:linux"
+import "formula:memory"
+import "formula:os"
+import "formula:path"
+
+// Plan value: arena size for catalog checks, formatting, and subprocess setup.
+MAIN_ARENA_BYTES :: 32 * 1024 * 1024
+
+@(private = "file")
+write_out_line :: proc(text: string) {
+	_ = os.write_standard_output(text)
+	_ = os.write_standard_output("\n")
+}
+
+@(private = "file")
+write_err_line :: proc(text: string) {
+	_ = os.write_standard_error(text)
+	_ = os.write_standard_error("\n")
+}
+
+@(private = "file")
+run_command :: proc(arena: ^memory.Arena, command: []string) -> bool {
+	if len(command) == 0 do return false
+	exit_code, started := os.run_process(arena, command[0], command[1:])
+	if !started {
+		v := [1]format.Value{format.value(command[0])}
+		write_err_line(chk.fmt_text(arena, "lexpkgs: cannot start {}", v[:]))
+		return false
+	}
+	return exit_code == 0
+}
+
+@(private = "file")
+resolve_root :: proc(arena: ^memory.Arena, root: string) -> (absolute_root: string, ok: bool) {
+	if path.is_absolute(root) {
+		return chk.trim_right_slash(root), true
+	}
+	cwd, cwd_ok := os.current_working_directory(arena)
+	if !cwd_ok || len(cwd) == 0 {
+		write_err_line("lexpkgs: cannot read the current working directory")
+		return "", false
+	}
+	if root == "." || len(root) == 0 {
+		return chk.trim_right_slash(cwd), true
+	}
+	joined, join_ok := path.join(arena, cwd, root)
+	if !join_ok {
+		return "", false
+	}
+	return chk.trim_right_slash(joined), true
+}
+
+@(private = "file")
+temp_test_binary_path :: proc(arena: ^memory.Arena) -> string {
+	temp_base, has_tmp := os.environment_get(arena, "TMPDIR")
+	if !has_tmp || len(temp_base) == 0 {
+		temp_base = "/tmp"
+	}
+	v := [2]format.Value{format.value(chk.trim_right_slash(temp_base)), format.value(linux.process_identifier())}
+	return chk.fmt_text(arena, "{}/lexpkgs_packages_test_{}", v[:])
+}
+
+@(private = "file")
+run_tests_binary :: proc(arena: ^memory.Arena, root: string, modus: string, names: []string) -> bool {
+	abs_root, root_ok := resolve_root(arena, root)
+	if !root_ok do return false
+	output := temp_test_binary_path(arena)
+	defer _ = os.remove_file(output)
+
+	build_cmd := chk.test_build_command(arena, abs_root, modus, output)
+	if !run_command(arena, build_cmd) {
+		return false
+	}
+
+	run_cmd := collections.array_make(arena, string)
+	_ = collections.array_append(&run_cmd, output)
+	for name in names {
+		_ = collections.array_append(&run_cmd, name)
+	}
+	return run_command(arena, collections.array_slice(&run_cmd))
+}
+
+run_list :: proc(arena: ^memory.Arena, root: string) -> chk.Exit_Code {
+	packages, err := chk.discover_packages(arena, root)
+	if len(err) > 0 {
+		v := [1]format.Value{format.value(err)}
+		write_err_line(chk.fmt_text(arena, "lexpkgs: {}", v[:]))
+		return .Failure
+	}
+	for pkg_name in packages {
+		write_out_line(pkg_name)
+	}
+	return .Ok
+}
+
+// run_lex_check runs the pure-Formula `lex` formatter and linter on the Lex
+// declarations, then evaluates and loads them with the evaluator of modus.
+run_lex_check :: proc(arena: ^memory.Arena, root: string) -> bool {
+	modus_raw, has_modus := os.environment_get(arena, "MODUS_SOURCE")
+	modus := chk.trim_right_slash(modus_raw)
+	if !has_modus || len(modus) == 0 {
+		write_err_line("lexpkgs: check: the Lex check needs the pinned modus: the environment names no MODUS_SOURCE; run `nix develop` first")
+		return false
+	}
+	all, projects := chk.lex_files(arena, root)
+
+	lex_bin, has_lex_bin := os.environment_get(arena, "LEX_BIN")
+	if !has_lex_bin || len(lex_bin) == 0 {
+		lex_bin = "lex"
+	}
+
+	format_cmd := collections.array_make(arena, string)
+	_ = collections.array_append(&format_cmd, lex_bin)
+	_ = collections.array_append(&format_cmd, "fmt")
+	_ = collections.array_append(&format_cmd, "--check")
+	for f in all {
+		_ = collections.array_append(&format_cmd, f)
+	}
+
+	lint_cmd := collections.array_make(arena, string)
+	_ = collections.array_append(&lint_cmd, lex_bin)
+	_ = collections.array_append(&lint_cmd, "lint")
+	for f in projects {
+		_ = collections.array_append(&lint_cmd, f)
+	}
+
+	ok := run_command(arena, collections.array_slice(&format_cmd))
+	ok = run_command(arena, collections.array_slice(&lint_cmd)) && ok
+
+	lex_test_names := [2]string{"lex_declarations_evaluate", "lex_declarations_refuse_wrong_files"}
+	ok = run_tests_binary(arena, root, modus, lex_test_names[:]) && ok
+	return ok
+}
+
+run_check :: proc(arena: ^memory.Arena, root: string) -> chk.Exit_Code {
+	problems := chk.check_repository(arena, root)
+	for issue in problems {
+		v := [1]format.Value{format.value(issue)}
+		write_err_line(chk.fmt_text(arena, "lexpkgs: check failed: {}", v[:]))
+	}
+	lex_ok := run_lex_check(arena, root)
+	if len(problems) > 0 || !lex_ok {
+		suffix := "" if lex_ok else ", and the Lex check failed"
+		v := [2]format.Value{format.value(len(problems)), format.value(suffix)}
+		write_err_line(chk.fmt_text(arena, "lexpkgs: {} check problem(s) found{}", v[:]))
+		return .Failure
+	}
+	packages, _ := chk.discover_packages(arena, root)
+	v := [1]format.Value{format.value(len(packages))}
+	write_out_line(chk.fmt_text(arena, "lexpkgs: ok ({} packages verified, zero POSIX includes, Lex declarations evaluated by modus)", v[:]))
+	return .Ok
+}
+
+run_publish :: proc(arena: ^memory.Arena, root: string, options: chk.Command_Options) -> chk.Exit_Code {
+	packages, err := chk.discover_packages(arena, root)
+	if len(err) > 0 {
+		v := [1]format.Value{format.value(err)}
+		write_err_line(chk.fmt_text(arena, "lexpkgs: {}", v[:]))
+		return .Failure
+	}
+	targets := collections.array_make(arena, string)
+	target_name := string(options.package_name)
+	if len(target_name) > 0 {
+		found := false
+		for name in packages {
+			if name == target_name {
+				found = true
+				_ = collections.array_append(&targets, name)
+				break
+			}
+		}
+		if !found {
+			v := [1]format.Value{format.value(target_name)}
+			write_err_line(chk.fmt_text(arena, "lexpkgs: unknown package `{}`", v[:]))
+			return .Usage
+		}
+	} else {
+		for name in packages {
+			_ = collections.array_append(&targets, name)
+		}
+	}
+
+	problems := chk.check_repository(arena, root)
+	if len(problems) > 0 {
+		for issue in problems {
+			v := [1]format.Value{format.value(issue)}
+			write_err_line(chk.fmt_text(arena, "lexpkgs: cannot publish: {}", v[:]))
+		}
+		return .Failure
+	}
+
+	hdr_args := [1]format.Value{format.value(string(options.cache_target))}
+	write_out_line(chk.fmt_text(arena, "# lexpkgs signed publication plan for {}", hdr_args[:]))
+	for name in collections.array_slice(&targets) {
+		v2 := [2]format.Value{format.value(name), format.value(name)}
+		write_out_line(chk.fmt_text(arena, "modustool module-build pkgs/{} --out build/pkgs/{}", v2[:]))
+		write_out_line(chk.fmt_text(arena, "# Inside modus console (configured for {}):", hdr_args[:]))
+		v1 := [1]format.Value{format.value(name)}
+		write_out_line(chk.fmt_text(arena, "#   pkg = \"{}\" |> recipes.build_project(\"build_only\")", v1[:]))
+		write_out_line("#   pub = pkg.recipe |> recipes.publish")
+		write_out_line(chk.fmt_text(arena, "#   verified = \"{}\" |> recipes.build_project(\"verify\")", v1[:]))
+	}
+	return .Ok
+}
+
+run_test :: proc(arena: ^memory.Arena, root: string, options: chk.Command_Options) -> chk.Exit_Code {
+	modus_raw, has_modus := os.environment_get(arena, "MODUS_SOURCE")
+	modus := chk.trim_right_slash(modus_raw)
+	if !has_modus || len(modus) == 0 {
+		write_err_line("lexpkgs: test: the environment names no MODUS_SOURCE; run `nix develop` first")
+		return .Usage
+	}
+	return .Ok if run_tests_binary(arena, root, modus, options.test_names) else .Failure
+}
+
+main :: proc() -> int {
+	slab, alloc_ok := os.memory_allocate(MAIN_ARENA_BYTES)
+	if !alloc_ok {
+		write_err_line("lexpkgs: cannot allocate working arena")
+		return int(chk.Exit_Code.Failure)
+	}
+	defer _ = os.memory_free(slab)
+	arena := memory.arena_make(slab)
+
+	args, args_ok := os.command_line_arguments(&arena)
+	cli_args: []string
+	if args_ok && len(args) > 1 {
+		cli_args = args[1:]
+	}
+
+	options, problem := chk.command_parse(&arena, cli_args)
+	if len(problem) > 0 {
+		v := [1]format.Value{format.value(problem)}
+		write_err_line(chk.fmt_text(&arena, "lexpkgs: {}", v[:]))
+		return int(chk.Exit_Code.Usage)
+	}
+
+	code := chk.Exit_Code.Ok
+	switch options.kind {
+	case .List:
+		code = run_list(&arena, ".")
+	case .Check:
+		code = run_check(&arena, ".")
+	case .Publish:
+		code = run_publish(&arena, ".", options)
+	case .Test:
+		code = run_test(&arena, ".", options)
+	}
+	return int(code)
+}

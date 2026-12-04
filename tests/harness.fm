@@ -1,0 +1,1872 @@
+#+build ignore
+// The harness of the tests of the C packages (src/md/c_packages.md, "The
+// build and the test"). It reads the recipe of a package, compiles the
+// pinned source, the glue and the thin libc of modus with the flags of a
+// module of modus, links them into one relocatable object, refuses an
+// undefined symbol, an instruction that reaches the host and a header of the
+// host, converts the object with the writer of modus, and loads a copy of
+// the module for each test.
+module harness
+
+import "base:intrinsics"
+import "formula:collections"
+import "formula:compress"
+import "formula:format"
+import "formula:linux"
+import "formula:memory"
+import "formula:os"
+import "formula:sort"
+import "formula:strings"
+import "formula:sync"
+import "formula:testing"
+import "modus:contract/blake3"
+import "modus:contract/call_outcome"
+import "modus:contract/errors"
+import "modus:contract/format_header"
+import module "modus:contract/module"
+import "modus:contract/module_file_writer"
+import op "modus:contract/operation"
+import "modus:contract/release"
+import "modus:contract/value_kinds"
+
+THIN_LIBC_FOLDER :: "src/outside/c_programs/thin_libc"
+
+// Closed set of C packages tested by the harness.
+Package :: enum u8 {
+	Zstd            = 0,
+	Lua             = 1,
+	Sqlite          = 2,
+	Stb_Image       = 3,
+	Stb_Image_Write = 4,
+	Stb_Truetype    = 5,
+	Stb_Vorbis      = 6,
+	Miniaudio       = 7,
+}
+
+package_name :: proc "contextless" (which: Package) -> string {
+	switch which {
+	case .Zstd:            return "zstd"
+	case .Lua:             return "lua"
+	case .Sqlite:          return "sqlite"
+	case .Stb_Image:       return "stb_image"
+	case .Stb_Image_Write: return "stb_image_write"
+	case .Stb_Truetype:    return "stb_truetype"
+	case .Stb_Vorbis:      return "stb_vorbis"
+	case .Miniaudio:       return "miniaudio"
+	}
+	return ""
+}
+
+package_source_variable :: proc "contextless" (which: Package) -> string {
+	switch which {
+	case .Zstd:            return "ZSTD_SOURCE"
+	case .Lua:             return "LUA_SOURCE"
+	case .Sqlite:          return "SQLITE_SOURCE"
+	case .Stb_Image:       return "STB_IMAGE_SOURCE"
+	case .Stb_Image_Write: return "STB_IMAGE_WRITE_SOURCE"
+	case .Stb_Truetype:    return "STB_TRUETYPE_SOURCE"
+	case .Stb_Vorbis:      return "STB_VORBIS_SOURCE"
+	case .Miniaudio:       return "MINIAUDIO_SOURCE"
+	}
+	return ""
+}
+
+Recipe_Key :: enum u8 {
+	Recipe,
+	Version,
+	License,
+	Source,
+	Source_Hash,
+	Unpack,
+	Root,
+	Runtime,
+	Patch,
+	Force_Include,
+	Compile,
+	Adapter,
+	Manifest,
+	Include,
+	Define,
+	Flag,
+	Test,
+}
+
+recipe_key_word :: proc "contextless" (key: Recipe_Key) -> string {
+	switch key {
+	case .Recipe:        return "recipe"
+	case .Version:       return "version"
+	case .License:       return "license"
+	case .Source:        return "source"
+	case .Source_Hash:   return "source_hash"
+	case .Unpack:        return "unpack"
+	case .Root:          return "root"
+	case .Runtime:       return "runtime"
+	case .Patch:         return "patch"
+	case .Force_Include: return "force_include"
+	case .Compile:       return "compile"
+	case .Adapter:       return "adapter"
+	case .Manifest:      return "manifest"
+	case .Include:       return "include"
+	case .Define:        return "define"
+	case .Flag:          return "flag"
+	case .Test:          return "test"
+	}
+	return ""
+}
+
+recipe_key_of_word :: proc "contextless" (word: string) -> (key: Recipe_Key, known: bool) {
+	for candidate in Recipe_Key {
+		if recipe_key_word(candidate) == word {
+			return candidate, true
+		}
+	}
+	return .Recipe, false
+}
+
+// One C file of a module and the flags of its compile.
+C_Unit :: struct {
+	source: string,
+	flags:  []string,
+}
+
+Module_Plan :: struct {
+	units:          []C_Unit,
+	manifest_text:  string,
+	header_folders: []string,
+}
+
+Built_Module :: struct {
+	file:                   []u8,
+	problem:                string, // "" when each step passed.
+	undefined_symbols:      string,
+	host_instruction_lines: []string,
+	headers_outside:        []string,
+	backing:                []u8,
+}
+
+Loaded_Module :: struct {
+	file:   []u8,
+	memory: []u8,
+}
+
+// The answer of an export that can fail (Modus_Answer).
+Answer :: struct {
+	outcome: call_outcome.Call_Outcome,
+	value:   i64,
+}
+#assert(size_of(Answer) == 16)
+
+Text :: struct {
+	address: rawptr,
+	count:   u64,
+}
+#assert(size_of(Text) == 16)
+
+// ============================================================================
+// Shared memory, formatting, string, and endian helpers
+// ============================================================================
+
+make_arena :: proc(size: int) -> (arena: memory.Arena, backing: []u8, ok: bool) {
+	buf, alloc_ok := os.memory_allocate(size)
+	if !alloc_ok do return {}, nil, false
+	return memory.arena_make(buf), buf, true
+}
+
+free_arena :: proc(backing: []u8) {
+	if len(backing) > 0 {
+		_ = os.memory_free(backing)
+	}
+}
+
+print_line :: proc(text: string) {
+	_ = os.write_standard_output(text)
+	_ = os.write_standard_output("\n")
+}
+
+print_err_line :: proc(text: string) {
+	_ = os.write_standard_error(text)
+	_ = os.write_standard_error("\n")
+}
+
+fmt_text :: proc(arena: ^memory.Arena, template: string, args: []format.Value) -> string {
+	text, ok := format.format_arena(arena, template, args)
+	if !ok do return template
+	return text
+}
+
+concat :: proc(arena: ^memory.Arena, parts: []string) -> string {
+	total := 0
+	for p in parts {
+		total += len(p)
+	}
+	b := strings.builder_make(arena)
+	_ = strings.builder_reserve(&b, total)
+	for p in parts {
+		_ = strings.builder_append_string(&b, p)
+	}
+	return strings.builder_to_string(&b)
+}
+
+trim_right_slash :: proc "contextless" (s: string) -> string {
+	end := len(s)
+	for end > 0 && s[end - 1] == '/' {
+		end -= 1
+	}
+	return s[:end]
+}
+
+le_read_u16 :: proc "contextless" (b: []u8, off: int) -> u16 {
+	return u16(b[off]) | (u16(b[off + 1]) << 8)
+}
+
+le_read_i16 :: proc "contextless" (b: []u8, off: int) -> i16 {
+	return transmute(i16)le_read_u16(b, off)
+}
+
+le_read_u32 :: proc "contextless" (b: []u8, off: int) -> u32 {
+	return u32(b[off]) |
+		(u32(b[off + 1]) << 8) |
+		(u32(b[off + 2]) << 16) |
+		(u32(b[off + 3]) << 24)
+}
+
+le_read_u64 :: proc "contextless" (b: []u8, off: int) -> u64 {
+	return u64(le_read_u32(b, off)) | (u64(le_read_u32(b, off + 4)) << 32)
+}
+
+le_write_u16 :: proc "contextless" (b: []u8, off: int, v: u16) {
+	b[off + 0] = u8(v & 0xFF)
+	b[off + 1] = u8((v >> 8) & 0xFF)
+}
+
+le_write_u32 :: proc "contextless" (b: []u8, off: int, v: u32) {
+	b[off + 0] = u8(v & 0xFF)
+	b[off + 1] = u8((v >> 8) & 0xFF)
+	b[off + 2] = u8((v >> 16) & 0xFF)
+	b[off + 3] = u8((v >> 24) & 0xFF)
+}
+
+le_write_u64 :: proc "contextless" (b: []u8, off: int, v: u64) {
+	le_write_u32(b, off, u32(v & 0xFFFFFFFF))
+	le_write_u32(b, off + 4, u32(v >> 32))
+}
+
+be_read_u16 :: proc "contextless" (b: []u8, off: int) -> u16 {
+	return (u16(b[off]) << 8) | u16(b[off + 1])
+}
+
+be_read_u32 :: proc "contextless" (b: []u8, off: int) -> u32 {
+	return (u32(b[off]) << 24) |
+		(u32(b[off + 1]) << 16) |
+		(u32(b[off + 2]) << 8) |
+		u32(b[off + 3])
+}
+
+expect_msg :: proc(t: ^testing.T, condition: bool, message: string, loc := #caller_location) -> bool {
+	if !condition {
+		buf: [512]u8
+		a := memory.arena_make(buf[:])
+		v := [3]format.Value{format.value(loc.file), format.value(i64(loc.line)), format.value(message)}
+		print_err_line(fmt_text(&a, "FAIL {}:{}: {}", v[:]))
+	}
+	return testing.expect(t, condition, message, loc)
+}
+
+expect_val :: proc(t: ^testing.T, actual, expected: $V, loc := #caller_location) -> bool {
+	if actual != expected {
+		buf: [512]u8
+		a := memory.arena_make(buf[:])
+		v := [2]format.Value{format.value(loc.file), format.value(i64(loc.line))}
+		print_err_line(fmt_text(&a, "FAIL {}:{}: expect_value mismatch", v[:]))
+	}
+	return testing.expect_value(t, actual, expected, loc)
+}
+
+// repository_folder locates the root folder of lexpkgs from LEXPKGS_ROOT or CWD.
+repository_folder :: proc(arena: ^memory.Arena) -> string {
+	if env, ok := os.environment_get(arena, "LEXPKGS_ROOT"); ok && len(env) > 0 {
+		return trim_right_slash(env)
+	}
+	cwd, cwd_ok := os.current_working_directory(arena)
+	if cwd_ok && len(cwd) > 0 {
+		trimmed := trim_right_slash(cwd)
+		if os.path_exists(concat(arena, []string{trimmed, "/glue/lexpkgs_glue.h"})) {
+			return trimmed
+		}
+		if strings.has_suffix(trimmed, "/tests") {
+			return trimmed[:len(trimmed) - len("/tests")]
+		}
+		if strings.has_suffix(trimmed, "/tests/run") {
+			return trimmed[:len(trimmed) - len("/tests/run")]
+		}
+	}
+	return "."
+}
+
+environment_folder :: proc(arena: ^memory.Arena, name: string) -> string {
+	val, ok := os.environment_get(arena, name)
+	if !ok do return ""
+	return trim_right_slash(val)
+}
+
+// ============================================================================
+// Pure-Formula C Contract Header Generator (modus_types.h, modus_call_outcome.h,
+// modus_errors.h, modus_module.h) matching modus contract packages directly.
+// ============================================================================
+
+@(private = "file")
+sb_line :: proc(b: ^strings.String_Builder, text: string) {
+	_ = strings.builder_append_string(b, text)
+	_ = strings.builder_append_byte(b, '\n')
+}
+
+@(private = "file")
+c_header_begin :: proc(b: ^strings.String_Builder, guard: string, title: string, includes: []string) {
+	sb_line(b, "/*")
+	_ = strings.builder_append_string(b, " * ")
+	sb_line(b, title)
+	sb_line(b, " * Generated from the Formula contract packages of modus.")
+	sb_line(b, " */")
+	_ = strings.builder_append_string(b, "#ifndef ")
+	sb_line(b, guard)
+	_ = strings.builder_append_string(b, "#define ")
+	sb_line(b, guard)
+	sb_line(b, "")
+	for inc in includes {
+		_ = strings.builder_append_string(b, "#include ")
+		sb_line(b, inc)
+	}
+	sb_line(b, "")
+	sb_line(b, "#ifdef __cplusplus")
+	sb_line(b, "extern \"C\" {")
+	sb_line(b, "#endif")
+	sb_line(b, "")
+}
+
+@(private = "file")
+c_header_end :: proc(b: ^strings.String_Builder, guard: string) {
+	sb_line(b, "#ifdef __cplusplus")
+	sb_line(b, "}")
+	sb_line(b, "#endif")
+	sb_line(b, "")
+	_ = strings.builder_append_string(b, "#endif /* ")
+	_ = strings.builder_append_string(b, guard)
+	sb_line(b, " */")
+}
+
+@(private = "file")
+c_emit_size_assert :: proc(b: ^strings.String_Builder, c_type: string, expected_size: int) {
+	_ = strings.builder_append_string(b, "_Static_assert(sizeof(")
+	_ = strings.builder_append_string(b, c_type)
+	_ = strings.builder_append_string(b, ") == ")
+	_ = strings.builder_append_uint(b, u64(expected_size))
+	_ = strings.builder_append_string(b, "U, \"")
+	_ = strings.builder_append_string(b, c_type)
+	sb_line(b, " size must match contract\");")
+}
+
+@(private = "file")
+c_emit_offset_assert :: proc(b: ^strings.String_Builder, c_type: string, c_field: string, expected_offset: uintptr) {
+	_ = strings.builder_append_string(b, "_Static_assert(offsetof(")
+	_ = strings.builder_append_string(b, c_type)
+	_ = strings.builder_append_string(b, ", ")
+	_ = strings.builder_append_string(b, c_field)
+	_ = strings.builder_append_string(b, ") == ")
+	_ = strings.builder_append_uint(b, u64(expected_offset))
+	_ = strings.builder_append_string(b, "U, \"")
+	_ = strings.builder_append_string(b, c_type)
+	_ = strings.builder_append_byte(b, '.')
+	_ = strings.builder_append_string(b, c_field)
+	sb_line(b, " offset must match contract\");")
+}
+
+@(private = "file")
+c_emit_define_u :: proc(b: ^strings.String_Builder, prefix: string, name: string, c_type: string, val: u64, suffix: string) {
+	_ = strings.builder_append_string(b, "#define ")
+	_ = strings.builder_append_string(b, prefix)
+	_ = strings.builder_append_byte(b, '_')
+	_ = strings.builder_append_string(b, name)
+	_ = strings.builder_append_string(b, " ((")
+	_ = strings.builder_append_string(b, c_type)
+	_ = strings.builder_append_byte(b, ')')
+	_ = strings.builder_append_uint(b, val)
+	_ = strings.builder_append_string(b, suffix)
+	sb_line(b, ")")
+}
+
+@(private = "file")
+c_emit_define_i :: proc(b: ^strings.String_Builder, prefix: string, name: string, c_type: string, val: i64, suffix: string) {
+	_ = strings.builder_append_string(b, "#define ")
+	_ = strings.builder_append_string(b, prefix)
+	_ = strings.builder_append_byte(b, '_')
+	_ = strings.builder_append_string(b, name)
+	_ = strings.builder_append_string(b, " ((")
+	_ = strings.builder_append_string(b, c_type)
+	_ = strings.builder_append_byte(b, ')')
+	_ = strings.builder_append_int(b, val)
+	_ = strings.builder_append_string(b, suffix)
+	sb_line(b, ")")
+}
+
+@(private = "file")
+c_emit_hex64_define :: proc(b: ^strings.String_Builder, name: string, val: u64) {
+	_ = strings.builder_append_string(b, "#define ")
+	_ = strings.builder_append_string(b, name)
+	_ = strings.builder_append_string(b, " ((uint64_t)0x")
+	_ = strings.builder_append_hex(b, val, true, 16)
+	sb_line(b, "ULL)")
+}
+
+@(private = "file")
+c_emit_u32_define :: proc(b: ^strings.String_Builder, name: string, val: u64) {
+	_ = strings.builder_append_string(b, "#define ")
+	_ = strings.builder_append_string(b, name)
+	_ = strings.builder_append_string(b, " ((uint32_t)")
+	_ = strings.builder_append_uint(b, val)
+	sb_line(b, "U)")
+}
+
+@(private = "file")
+c_emit_u64_define :: proc(b: ^strings.String_Builder, name: string, val: u64) {
+	_ = strings.builder_append_string(b, "#define ")
+	_ = strings.builder_append_string(b, name)
+	_ = strings.builder_append_string(b, " ((uint64_t)")
+	_ = strings.builder_append_uint(b, val)
+	sb_line(b, "ULL)")
+}
+
+@(private = "file")
+c_render_modus_types_h :: proc(arena: ^memory.Arena) -> string {
+	b := strings.builder_make(arena)
+	incs := [3]string{"<stdbool.h>", "<stddef.h>", "<stdint.h>"}
+	c_header_begin(&b, "MODUS_TYPES_H", "modus_types.h - Fundamental C11 contract types for modus", incs[:])
+	_ = strings.builder_append_string(&b, "#define MODUS_RELEASE_NUMBER \"")
+	_ = strings.builder_append_string(&b, release.RELEASE_NUMBER)
+	sb_line(&b, "\"")
+	c_emit_u64_define(&b, "MODUS_PAGE_SIZE", u64(op.PAGE_SIZE))
+	c_emit_u32_define(&b, "MODUS_HASH_SIZE", u64(module.HASH_SIZE))
+	sb_line(&b, "")
+	sb_line(&b, "typedef uint32_t Modus_Handle;")
+	c_emit_size_assert(&b, "Modus_Handle", size_of(op.Handle))
+	sb_line(&b, "typedef uint32_t Modus_Rights;")
+	c_emit_size_assert(&b, "Modus_Rights", size_of(op.Rights))
+	_ = strings.builder_append_string(&b, "typedef uint8_t Modus_Hash[")
+	_ = strings.builder_append_uint(&b, u64(module.HASH_SIZE))
+	sb_line(&b, "];")
+	c_emit_size_assert(&b, "Modus_Hash", module.HASH_SIZE)
+	sb_line(&b, "")
+	c_header_end(&b, "MODUS_TYPES_H")
+	return strings.builder_to_string(&b)
+}
+
+@(private = "file")
+c_render_modus_call_outcome_h :: proc(arena: ^memory.Arena) -> string {
+	b := strings.builder_make(arena)
+	incs := [1]string{"\"modus_types.h\""}
+	c_header_begin(&b, "MODUS_CALL_OUTCOME_H", "modus_call_outcome.h - The call outcome of an export that can fail", incs[:])
+	sb_line(&b, "typedef uint64_t Modus_Call_Outcome;")
+	c_emit_size_assert(&b, "Modus_Call_Outcome", size_of(call_outcome.Call_Outcome))
+	for m in call_outcome.Call_Outcome {
+		upper, _ := strings.ascii_upper(arena, call_outcome.CALL_OUTCOME_NAMES[m])
+		c_emit_define_u(&b, "MODUS_CALL_OUTCOME", upper, "Modus_Call_Outcome", u64(m), "ULL")
+	}
+	sb_line(&b, "")
+	sb_line(&b, "typedef struct Modus_Answer {")
+	sb_line(&b, "\tModus_Call_Outcome outcome;")
+	sb_line(&b, "\tint64_t value;")
+	sb_line(&b, "} Modus_Answer;")
+	c_emit_size_assert(&b, "Modus_Answer", size_of(Answer))
+	c_emit_offset_assert(&b, "Modus_Answer", "outcome", offset_of(Answer, outcome))
+	c_emit_offset_assert(&b, "Modus_Answer", "value", offset_of(Answer, value))
+	sb_line(&b, "")
+	c_header_end(&b, "MODUS_CALL_OUTCOME_H")
+	return strings.builder_to_string(&b)
+}
+
+@(private = "file")
+c_render_modus_errors_h :: proc(arena: ^memory.Arena) -> string {
+	b := strings.builder_make(arena)
+	incs := [1]string{"\"modus_types.h\""}
+	c_header_begin(&b, "MODUS_ERRORS_H", "modus_errors.h - Structured error record contract for modus", incs[:])
+	sb_line(&b, "typedef int64_t Modus_Error_Kind;")
+	c_emit_size_assert(&b, "Modus_Error_Kind", size_of(errors.Kind))
+	for m in errors.Kind {
+		upper, _ := strings.ascii_upper(arena, errors.KIND_NAMES[m])
+		c_emit_define_i(&b, "MODUS_ERROR_KIND", upper, "Modus_Error_Kind", i64(m), "LL")
+	}
+	sb_line(&b, "")
+	sb_line(&b, "typedef int64_t Modus_Error_Unit;")
+	c_emit_size_assert(&b, "Modus_Error_Unit", size_of(errors.Unit))
+	for m in errors.Unit {
+		upper, _ := strings.ascii_upper(arena, errors.UNIT_MEMBER_NAMES[m])
+		c_emit_define_i(&b, "MODUS_ERROR_UNIT", upper, "Modus_Error_Unit", i64(m), "LL")
+	}
+	sb_line(&b, "")
+	sb_line(&b, "typedef struct Modus_Error_Record {")
+	sb_line(&b, "\tint64_t kind;")
+	sb_line(&b, "\tint64_t unit;")
+	sb_line(&b, "\tint64_t operation;")
+	sb_line(&b, "\tint64_t argument;")
+	sb_line(&b, "\tint64_t value;")
+	sb_line(&b, "\tint64_t limit;")
+	sb_line(&b, "\tint64_t found;")
+	sb_line(&b, "} Modus_Error_Record;")
+	c_emit_size_assert(&b, "Modus_Error_Record", size_of(errors.Error_Record))
+	c_emit_offset_assert(&b, "Modus_Error_Record", "kind", offset_of(errors.Error_Record, kind))
+	c_emit_offset_assert(&b, "Modus_Error_Record", "unit", offset_of(errors.Error_Record, unit))
+	c_emit_offset_assert(&b, "Modus_Error_Record", "operation", offset_of(errors.Error_Record, operation))
+	c_emit_offset_assert(&b, "Modus_Error_Record", "argument", offset_of(errors.Error_Record, argument))
+	c_emit_offset_assert(&b, "Modus_Error_Record", "value", offset_of(errors.Error_Record, value))
+	c_emit_offset_assert(&b, "Modus_Error_Record", "limit", offset_of(errors.Error_Record, limit))
+	c_emit_offset_assert(&b, "Modus_Error_Record", "found", offset_of(errors.Error_Record, found))
+	sb_line(&b, "")
+	c_header_end(&b, "MODUS_ERRORS_H")
+	return strings.builder_to_string(&b)
+}
+
+@(private = "file")
+c_render_modus_module_h :: proc(arena: ^memory.Arena) -> string {
+	b := strings.builder_make(arena)
+	incs := [1]string{"\"modus_types.h\""}
+	c_header_begin(&b, "MODUS_MODULE_H", "modus_module.h - Module binary format contract for modus", incs[:])
+	mfh := module.file_format_header()
+	c_emit_hex64_define(&b, "MODUS_MODULE_MAGIC", transmute(u64)mfh.magic)
+	c_emit_u32_define(&b, "MODUS_MODULE_VERSION", u64(mfh.version))
+	c_emit_u64_define(&b, "MODUS_MODULE_PAGE_SIZE", u64(module.PAGE_SIZE))
+	c_emit_u32_define(&b, "MODUS_MODULE_HASH_SIZE", u64(module.HASH_SIZE))
+	sb_line(&b, "")
+	sb_line(&b, "typedef struct Modus_Module_Table_Place {")
+	sb_line(&b, "\tuint64_t address;")
+	sb_line(&b, "\tuint64_t count;")
+	sb_line(&b, "\tuint64_t capacity;")
+	sb_line(&b, "} Modus_Module_Table_Place;")
+	c_emit_size_assert(&b, "Modus_Module_Table_Place", size_of(module.Table_Place))
+	c_emit_offset_assert(&b, "Modus_Module_Table_Place", "address", offset_of(module.Table_Place, address))
+	c_emit_offset_assert(&b, "Modus_Module_Table_Place", "count", offset_of(module.Table_Place, count))
+	c_emit_offset_assert(&b, "Modus_Module_Table_Place", "capacity", offset_of(module.Table_Place, capacity))
+	sb_line(&b, "")
+	c_header_end(&b, "MODUS_MODULE_H")
+	return strings.builder_to_string(&b)
+}
+
+generate_contract_headers :: proc(arena: ^memory.Arena, output_dir: string) -> string {
+	if !os.make_directory_all(output_dir) {
+		return "cannot create contract headers directory"
+	}
+	Header_File :: struct {
+		name: string,
+		body: string,
+	}
+	files := [4]Header_File{
+		{"modus_types.h", c_render_modus_types_h(arena)},
+		{"modus_call_outcome.h", c_render_modus_call_outcome_h(arena)},
+		{"modus_errors.h", c_render_modus_errors_h(arena)},
+		{"modus_module.h", c_render_modus_module_h(arena)},
+	}
+	for f in files {
+		dest := concat(arena, []string{output_dir, "/", f.name})
+		if !os.write_entire_file(dest, transmute([]u8)f.body) {
+			return "cannot write contract header"
+		}
+	}
+	return ""
+}
+
+// ============================================================================
+// Pure-Formula C Module Builder and ELF64 -> Modus v9 `.module` Converter
+// ============================================================================
+
+@(private = "file")
+parse_manifest_export_names :: proc(arena: ^memory.Arena, manifest_text: string) -> []string {
+	names := collections.array_make(arena, string)
+	lines, ok := strings.split_byte(arena, manifest_text, '\n')
+	if !ok do return nil
+	for raw_line in lines {
+		line := strings.trim_space(raw_line)
+		if strings.has_prefix(line, "export ") {
+			name := strings.trim_space(line[len("export "):])
+			if len(name) > 0 {
+				_ = collections.array_append(&names, name)
+			}
+		}
+	}
+	return collections.array_slice(&names)
+}
+
+@(private = "file")
+ELF_PT_LOAD           :: u32(1)
+@(private = "file")
+ELF_PT_INTERP         :: u32(3)
+@(private = "file")
+ELF_PT_TLS            :: u32(7)
+@(private = "file")
+ELF_PT_GNU_RELRO      :: u32(0x6474E552)
+@(private = "file")
+ELF_PF_X              :: u32(1)
+@(private = "file")
+ELF_PF_W              :: u32(2)
+@(private = "file")
+ELF_PF_R              :: u32(4)
+@(private = "file")
+ELF_SHT_PROGBITS      :: u32(1)
+@(private = "file")
+ELF_SHT_SYMTAB        :: u32(2)
+@(private = "file")
+ELF_SHT_RELA          :: u32(4)
+@(private = "file")
+ELF_SHT_DYNSYM        :: u32(11)
+@(private = "file")
+ELF_SHF_ALLOC         :: u64(2)
+@(private = "file")
+ELF_R_X86_64_NONE     :: u32(0)
+@(private = "file")
+ELF_R_X86_64_64       :: u32(1)
+@(private = "file")
+ELF_R_X86_64_GLOB_DAT :: u32(6)
+@(private = "file")
+ELF_R_X86_64_JMP_SLOT :: u32(7)
+@(private = "file")
+ELF_R_X86_64_RELATIVE :: u32(8)
+
+@(private = "file")
+align_up_u64 :: proc "contextless" (value: u64, align: u64) -> u64 {
+	if align <= 1 do return value
+	return (value + align - 1) & ~(align - 1)
+}
+
+@(private = "file")
+u64_less :: proc(a: u64, b: u64) -> bool {
+	return a < b
+}
+
+@(private = "file")
+elf_cstr :: proc "contextless" (elf: []u8, str_off: u64, str_sz: u64, name_idx: u32) -> string {
+	if u64(name_idx) >= str_sz do return ""
+	start := int(str_off + u64(name_idx))
+	limit := int(str_off + str_sz)
+	if limit > len(elf) do limit = len(elf)
+	end := start
+	for end < limit && elf[end] != 0 {
+		end += 1
+	}
+	return transmute(string)(elf[start:end])
+}
+
+@(private = "file")
+elf_shared_to_v9_module :: proc(arena: ^memory.Arena, elf: []u8, export_names: []string) -> (out_file: []u8, problem: string) {
+	if len(elf) < 64 do return nil, "ELF file shorter than 64-byte header"
+	if elf[0] != 0x7F || elf[1] != 'E' || elf[2] != 'L' || elf[3] != 'F' || elf[4] != 2 || elf[5] != 1 {
+		return nil, "input is not a 64-bit little-endian ELF file"
+	}
+	e_type := le_read_u16(elf, 16)
+	e_machine := le_read_u16(elf, 18)
+	if e_type != 3 || e_machine != 0x3E {
+		return nil, "input is not an x86-64 shared object (ET_DYN)"
+	}
+	e_phoff := le_read_u64(elf, 32)
+	e_shoff := le_read_u64(elf, 40)
+	e_phentsize := u64(le_read_u16(elf, 54))
+	e_phnum := u64(le_read_u16(elf, 56))
+	e_shentsize := u64(le_read_u16(elf, 58))
+	e_shnum := u64(le_read_u16(elf, 60))
+	e_shstrndx := u64(le_read_u16(elf, 62))
+
+	if e_phentsize < 56 || e_phoff + e_phnum * e_phentsize > u64(len(elf)) {
+		return nil, "ELF program headers out of bounds"
+	}
+	if e_shentsize < 64 || e_shoff + e_shnum * e_shentsize > u64(len(elf)) {
+		return nil, "ELF section headers out of bounds"
+	}
+	if e_shstrndx == 0 || e_shstrndx >= e_shnum {
+		return nil, "ELF missing section string table"
+	}
+
+	shstr_hdr := int(e_shoff + e_shstrndx * e_shentsize)
+	shstr_off := le_read_u64(elf, shstr_hdr + 24)
+	shstr_sz := le_read_u64(elf, shstr_hdr + 32)
+
+	has_relro := false
+	relro_start: u64 = 0
+	relro_end: u64 = 0
+	for i in u64(0) ..< e_phnum {
+		p := int(e_phoff + i * e_phentsize)
+		p_type := le_read_u32(elf, p + 0)
+		p_vaddr := le_read_u64(elf, p + 16)
+		p_memsz := le_read_u64(elf, p + 40)
+		if p_type == ELF_PT_INTERP do return nil, "PT_INTERP forbidden in module"
+		if p_type == ELF_PT_TLS && p_memsz != 0 do return nil, "PT_TLS forbidden in module"
+		if p_type == ELF_PT_GNU_RELRO {
+			has_relro = true
+			relro_start = p_vaddr
+			relro_end = p_vaddr + p_memsz
+		}
+	}
+
+	page_sz := u64(module.PAGE_SIZE)
+	relro_end_aligned := align_up_u64(relro_end, page_sz)
+	segs := collections.array_make(arena, module_file_writer.Segment_Part)
+	memory_size: u64 = 0
+	for i in u64(0) ..< e_phnum {
+		p := int(e_phoff + i * e_phentsize)
+		p_type := le_read_u32(elf, p + 0)
+		if p_type != ELF_PT_LOAD do continue
+		p_flags := le_read_u32(elf, p + 4)
+		p_offset := le_read_u64(elf, p + 8)
+		p_vaddr := le_read_u64(elf, p + 16)
+		p_filesz := le_read_u64(elf, p + 32)
+		p_memsz := le_read_u64(elf, p + 40)
+		if p_memsz == 0 do continue
+		if p_filesz > p_memsz || p_offset + p_filesz > u64(len(elf)) {
+			return nil, "PT_LOAD segment out of bounds"
+		}
+		start := p_vaddr & ~(page_sz - 1)
+		end := align_up_u64(p_vaddr + p_memsz, page_sz)
+		if start < memory_size do return nil, "overlapping PT_LOAD pages"
+		memory_size = end
+		seg_mem_size := end - start
+		buf, alloc_ok := memory.arena_allocate_bytes(arena, int(seg_mem_size), 8)
+		if !alloc_ok do return nil, "arena exhausted allocating segment"
+		flags: module.Segment_Flags = {}
+		if (p_flags & ELF_PF_R) != 0 do flags |= {.Read}
+		if (p_flags & ELF_PF_W) != 0 do flags |= {.Write}
+		if (p_flags & ELF_PF_X) != 0 do flags |= {.Execute}
+		if has_relro && (.Write in flags) && p_vaddr >= relro_start && p_vaddr + p_memsz <= relro_end_aligned {
+			flags |= {.Read_Only_After_Load}
+		}
+		if (.Write in flags) && (.Execute in flags) {
+			return nil, "segment is both writable and executable"
+		}
+		_ = collections.array_append(&segs, module_file_writer.Segment_Part{
+			memory_offset = start,
+			memory_size   = seg_mem_size,
+			flags         = flags,
+			data          = buf,
+		})
+	}
+	seg_slice := collections.array_slice(&segs)
+
+	has_symtab := false
+	symtab_off: u64 = 0
+	symtab_sz: u64 = 0
+	symtab_link: u32 = 0
+	has_dynsym := false
+	dynsym_off: u64 = 0
+	dynsym_sz: u64 = 0
+
+	for i in u64(0) ..< e_shnum {
+		s := int(e_shoff + i * e_shentsize)
+		sh_name := le_read_u32(elf, s + 0)
+		sh_type := le_read_u32(elf, s + 4)
+		sh_flags := le_read_u64(elf, s + 8)
+		sh_addr := le_read_u64(elf, s + 16)
+		sh_offset := le_read_u64(elf, s + 24)
+		sh_size := le_read_u64(elf, s + 32)
+		sh_link := le_read_u32(elf, s + 40)
+		sname := elf_cstr(elf, shstr_off, shstr_sz, sh_name)
+
+		if sh_type == ELF_SHT_SYMTAB {
+			has_symtab = true
+			symtab_off = sh_offset
+			symtab_sz = sh_size
+			symtab_link = sh_link
+		} else if sh_type == ELF_SHT_DYNSYM {
+			has_dynsym = true
+			dynsym_off = sh_offset
+			dynsym_sz = sh_size
+		} else if sh_type == ELF_SHT_PROGBITS && (sh_flags & ELF_SHF_ALLOC) != 0 && sh_size > 0 {
+			if strings.has_prefix(sname, ".eh_frame") do continue
+			if sh_offset + sh_size > u64(len(elf)) do return nil, "PROGBITS section out of bounds"
+			for seg in seg_slice {
+				if sh_addr >= seg.memory_offset {
+					into := sh_addr - seg.memory_offset
+					if into <= u64(len(seg.data)) && sh_size <= u64(len(seg.data)) - into {
+						_ = memory.bytes_copy(seg.data[int(into) : int(into + sh_size)], elf[int(sh_offset) : int(sh_offset + sh_size)])
+					}
+				}
+			}
+		}
+	}
+	if !has_symtab || u64(symtab_link) >= e_shnum {
+		return nil, "ELF missing .symtab"
+	}
+	strtab_hdr := int(e_shoff + u64(symtab_link) * e_shentsize)
+	strtab_off := le_read_u64(elf, strtab_hdr + 24)
+	strtab_sz := le_read_u64(elf, strtab_hdr + 32)
+	sym_count := symtab_sz / 24
+
+	exports_arr := collections.array_make(arena, module_file_writer.Export_Part)
+	for exp_name in export_names {
+		found := false
+		code_offset: u64 = 0
+		for i in u64(0) ..< sym_count {
+			sym_pos := int(symtab_off + i * 24)
+			st_name := le_read_u32(elf, sym_pos + 0)
+			st_info := elf[sym_pos + 4]
+			st_shndx := le_read_u16(elf, sym_pos + 6)
+			st_value := le_read_u64(elf, sym_pos + 8)
+			if st_shndx == 0 || st_shndx >= 0xFF00 do continue
+			if (st_info & 0xF) != 2 do continue // STT_FUNC
+			name := elf_cstr(elf, strtab_off, strtab_sz, st_name)
+			if name == exp_name {
+				code_offset = st_value
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, concat(arena, []string{"manifest export not found in linked ELF: ", exp_name})
+		}
+		_ = collections.array_append(&exports_arr, module_file_writer.Export_Part{
+			name        = exp_name,
+			code_offset = code_offset,
+		})
+	}
+
+	dynsym_count := has_dynsym ? (dynsym_sz / 24) : 0
+	rebases_arr := collections.array_make(arena, u64)
+	for i in u64(0) ..< e_shnum {
+		s := int(e_shoff + i * e_shentsize)
+		sh_type := le_read_u32(elf, s + 4)
+		sh_flags := le_read_u64(elf, s + 8)
+		sh_offset := le_read_u64(elf, s + 24)
+		sh_size := le_read_u64(elf, s + 32)
+		if sh_type != ELF_SHT_RELA || (sh_flags & ELF_SHF_ALLOC) == 0 do continue
+		rela_count := sh_size / 24
+		for r_idx in u64(0) ..< rela_count {
+			r_pos := int(sh_offset + r_idx * 24)
+			r_offset := le_read_u64(elf, r_pos + 0)
+			r_info := le_read_u64(elf, r_pos + 8)
+			r_addend := le_read_u64(elf, r_pos + 16)
+			r_type := u32(r_info & 0xFFFFFFFF)
+			r_sym := r_info >> 32
+			if r_type == ELF_R_X86_64_NONE do continue
+			val: u64 = 0
+			if r_type == ELF_R_X86_64_RELATIVE {
+				val = r_addend
+			} else if r_type == ELF_R_X86_64_64 || r_type == ELF_R_X86_64_GLOB_DAT || r_type == ELF_R_X86_64_JMP_SLOT {
+				if !has_dynsym || r_sym >= dynsym_count do return nil, "RELA symbol index out of range"
+				sym_pos := int(dynsym_off + r_sym * 24)
+				st_shndx := le_read_u16(elf, sym_pos + 6)
+				st_value := le_read_u64(elf, sym_pos + 8)
+				if st_shndx == 0 do return nil, "undefined symbol in linked ELF"
+				val = st_value
+				if r_type == ELF_R_X86_64_64 do val += r_addend
+			} else {
+				return nil, "unsupported relocation type in linked ELF"
+			}
+			patched := false
+			for seg in seg_slice {
+				if r_offset >= seg.memory_offset {
+					into := r_offset - seg.memory_offset
+					if into + 8 <= u64(len(seg.data)) && (.Write in seg.flags) && (.Execute not_in seg.flags) {
+						le_write_u64(seg.data, int(into), val)
+						patched = true
+						break
+					}
+				}
+			}
+			if !patched do return nil, "rebase target not in writable segment"
+			_ = collections.array_append(&rebases_arr, r_offset)
+		}
+	}
+	rebases := collections.array_slice(&rebases_arr)
+	sort.sort_slice(rebases, u64_less)
+
+	parts := module_file_writer.Module_Parts{
+		segments = seg_slice,
+		exports  = collections.array_slice(&exports_arr),
+		rebases  = rebases,
+		about    = "lexpkgs C package module.",
+	}
+	needed, size_refusal := module_file_writer.file_size_needed(parts)
+	if size_refusal.refusal != .None {
+		return nil, "module_file_writer.file_size_needed refused the module"
+	}
+	out_buf, out_ok := memory.arena_allocate_bytes(arena, int(needed), 8)
+	if !out_ok do return nil, "arena exhausted allocating module file"
+	written, write_refusal := module_file_writer.write(parts, out_buf)
+	if write_refusal.refusal != .None {
+		return nil, "module_file_writer.write refused the module"
+	}
+	return out_buf[:int(written)], ""
+}
+
+@(private = "file")
+contract_headers_once: sync.Once
+@(private = "file")
+contract_headers_dir: string
+@(private = "file")
+contract_headers_problem: string
+@(private = "file")
+contract_headers_backing: []u8
+
+@(private = "file")
+ensure_contract_headers :: proc() -> (folder: string, problem: string) {
+	if sync.once_begin(&contract_headers_once) {
+		defer sync.once_complete(&contract_headers_once)
+		arena, backing, ok := make_arena(2 * 1024 * 1024)
+		if !ok {
+			contract_headers_problem = "cannot allocate arena for contract headers"
+			return "", contract_headers_problem
+		}
+		contract_headers_backing = backing
+		if env := environment_folder(&arena, "MODUS_C_HEADERS"); len(env) > 0 && os.path_exists(concat(&arena, []string{env, "/modus_call_outcome.h"})) {
+			contract_headers_dir = env
+			return contract_headers_dir, ""
+		}
+		temp_base := environment_folder(&arena, "TMPDIR")
+		if len(temp_base) == 0 do temp_base = "/tmp"
+		v := [2]format.Value{format.value(temp_base), format.value(linux.process_identifier())}
+		dir := fmt_text(&arena, "{}/lexpkgs_contract_headers_{}", v[:])
+		prob := generate_contract_headers(&arena, dir)
+		if len(prob) > 0 {
+			contract_headers_problem = prob
+			return "", prob
+		}
+		contract_headers_dir = dir
+	}
+	return contract_headers_dir, contract_headers_problem
+}
+
+module_plan :: proc(arena: ^memory.Arena, name: string, source_root: string) -> (plan: Module_Plan, problem: string) {
+	repo := repository_folder(arena)
+	package_folder := concat(arena, []string{repo, "/pkgs/", name})
+	recipe_path := concat(arena, []string{package_folder, "/", name, ".recipe"})
+	recipe_bytes, recipe_ok := os.read_entire_file(arena, recipe_path)
+	if !recipe_ok {
+		return {}, concat(arena, []string{"cannot read the recipe ", recipe_path})
+	}
+	modus := environment_folder(arena, "MODUS_SOURCE")
+	if len(modus) == 0 {
+		return {}, "the environment names no MODUS_SOURCE: enter the shell of the flake"
+	}
+	headers, headers_prob := ensure_contract_headers()
+	if len(headers_prob) > 0 {
+		return {}, headers_prob
+	}
+	thin_libc := concat(arena, []string{modus, "/", THIN_LIBC_FOLDER})
+	glue := concat(arena, []string{repo, "/glue"})
+
+	module_c_flags := [20]string{
+		"--target=x86_64-unknown-none-elf",
+		"-std=gnu11",
+		"-O2",
+		"-ffreestanding",
+		"-nostdinc",
+		"-fPIC",
+		"-fvisibility=hidden",
+		"-fno-omit-frame-pointer",
+		"-mno-omit-leaf-frame-pointer",
+		"-mlong-double-64",
+		"-fno-stack-protector",
+		"-fno-stack-clash-protection",
+		"-fcf-protection=none",
+		"-fzero-call-used-regs=skip",
+		"-U_FORTIFY_SOURCE",
+		"-fno-asynchronous-unwind-tables",
+		"-fno-unwind-tables",
+		"-fno-common",
+		"-ffunction-sections",
+		"-fdata-sections",
+	}
+	thin_libc_files := [3]string{"modus_thin_libc.c", "modus_thin_libc_memory.c", "modus_thin_libc_math.c"}
+
+	recipe_flags := collections.array_make(arena, string)
+	include_flags := collections.array_make(arena, string)
+	forced := collections.array_make(arena, string)
+	compiled := collections.array_make(arena, string)
+	adapters := collections.array_make(arena, string)
+	manifest_path := ""
+	runtime_thin_libc := false
+
+	lines, _ := strings.split_byte(arena, string(recipe_bytes), '\n')
+	for raw_line in lines {
+		trimmed := strings.trim_space(raw_line)
+		if len(trimmed) == 0 || strings.has_prefix(trimmed, "#") do continue
+		colon := strings.index_string(trimmed, ": ")
+		if colon <= 0 {
+			return {}, concat(arena, []string{recipe_path, ": line has no key: ", trimmed})
+		}
+		key, known := recipe_key_of_word(trimmed[:colon])
+		if !known {
+			return {}, concat(arena, []string{recipe_path, ": unknown key: ", trimmed})
+		}
+		value := strings.trim_space(trimmed[colon + 2:])
+		in_package := concat(arena, []string{package_folder, "/", value})
+		switch key {
+		case .Flag:
+			_ = collections.array_append(&recipe_flags, value)
+		case .Define:
+			_ = collections.array_append(&recipe_flags, concat(arena, []string{"-D", value}))
+		case .Include:
+			_ = collections.array_append(&include_flags, "-I")
+			_ = collections.array_append(&include_flags, in_package)
+		case .Force_Include:
+			_ = collections.array_append(&forced, "-include")
+			_ = collections.array_append(&forced, in_package)
+		case .Compile:
+			_ = collections.array_append(&compiled, concat(arena, []string{source_root, "/", value}))
+		case .Adapter:
+			_ = collections.array_append(&adapters, in_package)
+		case .Manifest:
+			manifest_path = in_package
+		case .Runtime:
+			if value != "thin_libc" {
+				return {}, concat(arena, []string{recipe_path, ": runtime is not thin_libc"})
+			}
+			runtime_thin_libc = true
+		case .Recipe, .Version, .License, .Source, .Source_Hash, .Unpack, .Root, .Patch, .Test:
+		}
+	}
+	if !runtime_thin_libc {
+		return {}, concat(arena, []string{recipe_path, " names no runtime"})
+	}
+	manifest_bytes, manifest_ok := os.read_entire_file(arena, manifest_path)
+	if !manifest_ok {
+		return {}, concat(arena, []string{"cannot read the manifest ", manifest_path})
+	}
+
+	common := collections.array_make(arena, string)
+	for f in module_c_flags do _ = collections.array_append(&common, f)
+	for f in collections.array_slice(&recipe_flags) do _ = collections.array_append(&common, f)
+	for f in collections.array_slice(&include_flags) do _ = collections.array_append(&common, f)
+	_ = collections.array_append(&common, "-I")
+	_ = collections.array_append(&common, package_folder)
+	_ = collections.array_append(&common, "-I")
+	_ = collections.array_append(&common, glue)
+	_ = collections.array_append(&common, "-I")
+	_ = collections.array_append(&common, headers)
+	_ = collections.array_append(&common, "-I")
+	_ = collections.array_append(&common, concat(arena, []string{thin_libc, "/include"}))
+	_ = collections.array_append(&common, "-I")
+	_ = collections.array_append(&common, thin_libc)
+
+	adapter_flags := collections.array_make(arena, string)
+	for f in collections.array_slice(&common) do _ = collections.array_append(&adapter_flags, f)
+	_ = collections.array_append(&adapter_flags, "-I")
+	_ = collections.array_append(&adapter_flags, source_root)
+
+	source_flags := collections.array_make(arena, string)
+	for f in collections.array_slice(&adapter_flags) do _ = collections.array_append(&source_flags, f)
+	for f in collections.array_slice(&forced) do _ = collections.array_append(&source_flags, f)
+
+	runtime_flags := collections.array_make(arena, string)
+	for f in module_c_flags do _ = collections.array_append(&runtime_flags, f)
+	_ = collections.array_append(&runtime_flags, "-I")
+	_ = collections.array_append(&runtime_flags, concat(arena, []string{thin_libc, "/include"}))
+	_ = collections.array_append(&runtime_flags, "-I")
+	_ = collections.array_append(&runtime_flags, thin_libc)
+
+	units := collections.array_make(arena, C_Unit)
+	for src in collections.array_slice(&compiled) {
+		_ = collections.array_append(&units, C_Unit{source = src, flags = collections.array_slice(&source_flags)})
+	}
+	for adapter in collections.array_slice(&adapters) {
+		_ = collections.array_append(&units, C_Unit{source = adapter, flags = collections.array_slice(&adapter_flags)})
+	}
+	for file in thin_libc_files {
+		_ = collections.array_append(&units, C_Unit{source = concat(arena, []string{thin_libc, "/", file}), flags = collections.array_slice(&runtime_flags)})
+	}
+
+	folders, _ := memory.arena_allocate_slice(arena, string, 5)
+	folders[0] = package_folder
+	folders[1] = glue
+	folders[2] = headers
+	folders[3] = thin_libc
+	folders[4] = source_root
+	return Module_Plan{
+		units          = collections.array_slice(&units),
+		manifest_text  = string(manifest_bytes),
+		header_folders = folders,
+	}, ""
+}
+
+@(private = "file")
+build_folder_counter: Atomic(int)
+
+module_build :: proc(plan: Module_Plan) -> (built: Built_Module) {
+	result_arena, result_backing, res_ok := make_arena(16 * 1024 * 1024)
+	if !res_ok {
+		built.problem = "cannot allocate result arena"
+		return
+	}
+	built.backing = result_backing
+
+	work_arena, work_backing, work_ok := make_arena(64 * 1024 * 1024)
+	if !work_ok {
+		built.problem = "cannot allocate work arena"
+		return
+	}
+	defer free_arena(work_backing)
+
+	temp_base := environment_folder(&work_arena, "TMPDIR")
+	if len(temp_base) == 0 do temp_base = "/tmp"
+	seq := build_folder_counter.add(1, .Acq_Rel)
+	v := [3]format.Value{format.value(temp_base), format.value(linux.process_identifier()), format.value(seq)}
+	work := fmt_text(&work_arena, "{}/lexpkgs_module_{}_{}", v[:])
+	_ = os.remove_tree(work)
+	if !os.make_directory_all(work) {
+		built.problem = concat(&result_arena, []string{"cannot make ", work})
+		return
+	}
+	defer _ = os.remove_tree(work)
+
+	opts := os.Process_Options{working_directory = work}
+	objects := collections.array_make(&work_arena, string)
+	dependencies := collections.array_make(&work_arena, string)
+
+	for unit, index in plan.units {
+		idx_v := [2]format.Value{format.value(work), format.value(index)}
+		obj_path := fmt_text(&work_arena, "{}/object_{}.o", idx_v[:])
+		dep_path := fmt_text(&work_arena, "{}/object_{}.d", idx_v[:])
+
+		args := collections.array_make(&work_arena, string)
+		for f in unit.flags do _ = collections.array_append(&args, f)
+		_ = collections.array_append(&args, "-MD")
+		_ = collections.array_append(&args, "-MF")
+		_ = collections.array_append(&args, dep_path)
+		_ = collections.array_append(&args, "-c")
+		_ = collections.array_append(&args, "-o")
+		_ = collections.array_append(&args, obj_path)
+		_ = collections.array_append(&args, unit.source)
+
+		res, run_ok := os.run_process_capture_with_options(&work_arena, "clang", collections.array_slice(&args), opts)
+		if !run_ok || res.exit_code != 0 {
+			built.problem = concat(&result_arena, []string{"clang refused ", unit.source, ":\n", string(res.stdout_bytes), string(res.stderr_bytes)})
+			return
+		}
+		_ = collections.array_append(&objects, obj_path)
+		_ = collections.array_append(&dependencies, dep_path)
+	}
+
+	// Verify .d dependency files contain only allowed header folders.
+	outside := collections.array_make(&result_arena, string)
+	for dep_path in collections.array_slice(&dependencies) {
+		dep_bytes, read_ok := os.read_entire_file(&work_arena, dep_path)
+		if !read_ok {
+			built.problem = concat(&result_arena, []string{"cannot read ", dep_path})
+			return
+		}
+		cleaned := strings.builder_make(&work_arena)
+		i := 0
+		for i < len(dep_bytes) {
+			if dep_bytes[i] == '\\' && i + 1 < len(dep_bytes) && dep_bytes[i + 1] == '\n' {
+				_ = strings.builder_append_byte(&cleaned, ' ')
+				i += 2
+			} else {
+				_ = strings.builder_append_byte(&cleaned, dep_bytes[i])
+				i += 1
+			}
+		}
+		joined := strings.builder_to_string(&cleaned)
+		field_index := 0
+		pos := 0
+		for pos < len(joined) {
+			for pos < len(joined) && strings.is_ascii_space(joined[pos]) do pos += 1
+			if pos >= len(joined) do break
+			start := pos
+			for pos < len(joined) && !strings.is_ascii_space(joined[pos]) do pos += 1
+			tok := joined[start:pos]
+			if field_index > 0 && len(tok) > 0 {
+				inside := false
+				for folder in plan.header_folders {
+					if strings.has_prefix(tok, folder) {
+						inside = true
+						break
+					}
+				}
+				if !inside {
+					cloned, _ := memory.arena_clone_string(&result_arena, tok)
+					_ = collections.array_append(&outside, cloned)
+				}
+			}
+			field_index += 1
+		}
+	}
+	built.headers_outside = collections.array_slice(&outside)
+
+	// Relocatable link: ld.lld -r -o combined.o objects...
+	combined := concat(&work_arena, []string{work, "/combined.o"})
+	r_args := collections.array_make(&work_arena, string)
+	_ = collections.array_append(&r_args, "-r")
+	_ = collections.array_append(&r_args, "-o")
+	_ = collections.array_append(&r_args, combined)
+	for o in collections.array_slice(&objects) do _ = collections.array_append(&r_args, o)
+	r_res, r_ok := os.run_process_capture_with_options(&work_arena, "ld.lld", collections.array_slice(&r_args), opts)
+	if !r_ok || r_res.exit_code != 0 {
+		built.problem = concat(&result_arena, []string{"ld.lld -r failed:\n", string(r_res.stdout_bytes), string(r_res.stderr_bytes)})
+		return
+	}
+
+	nm_args := [2]string{"-u", combined}
+	nm_res, nm_ok := os.run_process_capture_with_options(&work_arena, "llvm-nm", nm_args[:], opts)
+	if !nm_ok || nm_res.exit_code != 0 {
+		built.problem = concat(&result_arena, []string{"llvm-nm failed:\n", string(nm_res.stdout_bytes), string(nm_res.stderr_bytes)})
+		return
+	}
+	built.undefined_symbols, _ = memory.arena_clone_string(&result_arena, strings.trim_space(string(nm_res.stdout_bytes)))
+
+	od_args := [3]string{"-d", "--no-show-raw-insn", combined}
+	od_res, od_ok := os.run_process_capture_with_options(&work_arena, "llvm-objdump", od_args[:], opts)
+	if !od_ok || od_res.exit_code != 0 {
+		built.problem = concat(&result_arena, []string{"llvm-objdump failed:\n", string(od_res.stdout_bytes), string(od_res.stderr_bytes)})
+		return
+	}
+
+	host_instructions := [26]string{
+		"syscall", "sysenter", "sysexit", "sysret", "int", "into",
+		"in", "out", "ins", "outs", "hlt", "cli", "sti", "cpuid",
+		"rdtsc", "rdtscp", "rdrand", "rdseed", "rdpid", "lgdt", "lidt",
+		"wrmsr", "rdmsr", "invlpg", "swapgs", "iretq",
+	}
+	host_lines := collections.array_make(&result_arena, string)
+	padding := collections.array_make(&work_arena, string)
+	disasm_lines, _ := strings.split_byte(&work_arena, string(od_res.stdout_bytes), '\n')
+	for raw_line in disasm_lines {
+		line := strings.trim_suffix(raw_line, "\r")
+		tab1 := strings.index_byte(line, '\t')
+		if tab1 < 0 || !strings.has_suffix(strings.trim_space(line[:tab1]), ":") {
+			collections.array_clear(&padding)
+			continue
+		}
+		after_tab1 := line[tab1 + 1:]
+		tab2 := strings.index_byte(after_tab1, '\t')
+		mnemonic_part := tab2 >= 0 ? after_tab1[:tab2] : after_tab1
+		mnemonic := strings.trim_space(mnemonic_part)
+		sp := strings.index_byte(mnemonic, ' ')
+		if sp >= 0 do mnemonic = mnemonic[:sp]
+		if len(mnemonic) == 0 do continue
+		if mnemonic == "int3" {
+			_ = collections.array_append(&padding, line)
+			continue
+		}
+		for p in collections.array_slice(&padding) {
+			cloned, _ := memory.arena_clone_string(&result_arena, p)
+			_ = collections.array_append(&host_lines, cloned)
+		}
+		collections.array_clear(&padding)
+		for host in host_instructions {
+			matched := mnemonic == host
+			if !matched && len(mnemonic) == len(host) + 1 && strings.has_prefix(mnemonic, host) {
+				last := mnemonic[len(host)]
+				if last == 'b' || last == 'l' || last == 'w' do matched = true
+			}
+			if matched {
+				cloned, _ := memory.arena_clone_string(&result_arena, line)
+				_ = collections.array_append(&host_lines, cloned)
+			}
+		}
+	}
+	built.host_instruction_lines = collections.array_slice(&host_lines)
+
+	// Link shared ELF with RELRO + --gc-sections keeping manifest exports.
+	export_names := parse_manifest_export_names(&work_arena, plan.manifest_text)
+	if len(export_names) == 0 {
+		built.problem = "manifest has no exports"
+		return
+	}
+	linked_elf := concat(&work_arena, []string{work, "/linked.elf"})
+	sh_args := collections.array_make(&work_arena, string)
+	_ = collections.array_append(&sh_args, "-shared")
+	_ = collections.array_append(&sh_args, "-Bsymbolic")
+	_ = collections.array_append(&sh_args, "-z")
+	_ = collections.array_append(&sh_args, "relro")
+	_ = collections.array_append(&sh_args, "-z")
+	_ = collections.array_append(&sh_args, "now")
+	_ = collections.array_append(&sh_args, "-z")
+	_ = collections.array_append(&sh_args, "max-page-size=4096")
+	_ = collections.array_append(&sh_args, "-z")
+	_ = collections.array_append(&sh_args, "common-page-size=4096")
+	_ = collections.array_append(&sh_args, "-z")
+	_ = collections.array_append(&sh_args, "separate-loadable-segments")
+	_ = collections.array_append(&sh_args, "--build-id=none")
+	_ = collections.array_append(&sh_args, "--gc-sections")
+	for exp_name in export_names {
+		_ = collections.array_append(&sh_args, "-u")
+		_ = collections.array_append(&sh_args, exp_name)
+	}
+	_ = collections.array_append(&sh_args, "-o")
+	_ = collections.array_append(&sh_args, linked_elf)
+	_ = collections.array_append(&sh_args, combined)
+
+	sh_res, sh_ok := os.run_process_capture_with_options(&work_arena, "ld.lld", collections.array_slice(&sh_args), opts)
+	if !sh_ok || sh_res.exit_code != 0 {
+		built.problem = concat(&result_arena, []string{"ld.lld -shared failed:\n", string(sh_res.stdout_bytes), string(sh_res.stderr_bytes)})
+		return
+	}
+	elf_bytes, elf_ok := os.read_entire_file(&work_arena, linked_elf)
+	if !elf_ok {
+		built.problem = "cannot read linked.elf"
+		return
+	}
+	mod_bytes, conv_problem := elf_shared_to_v9_module(&result_arena, elf_bytes, export_names)
+	if len(conv_problem) > 0 {
+		built.problem = conv_problem
+		return
+	}
+	built.file = mod_bytes
+	return
+}
+
+Package_Build :: struct {
+	once:        sync.Once,
+	source_root: string,
+	built:       Built_Module,
+}
+
+@(private = "file")
+package_builds: [8]Package_Build
+
+package_module :: proc(which: Package) -> ^Built_Module {
+	entry := &package_builds[int(which)]
+	if sync.once_begin(&entry.once) {
+		defer sync.once_complete(&entry.once)
+		arena, backing, ok := make_arena(4 * 1024 * 1024)
+		if !ok {
+			entry.built.problem = "cannot allocate plan arena"
+			return &entry.built
+		}
+		defer free_arena(backing)
+		root := environment_folder(&arena, package_source_variable(which))
+		if len(root) == 0 {
+			return nil
+		}
+		entry.source_root = "set"
+		plan, prob := module_plan(&arena, package_name(which), root)
+		if len(prob) > 0 {
+			res_a, res_b, r_ok := make_arena(65536)
+			if r_ok {
+				entry.built.backing = res_b
+				entry.built.problem, _ = memory.arena_clone_string(&res_a, prob)
+			} else {
+				entry.built.problem = "module_plan failed"
+			}
+			return &entry.built
+		}
+		entry.built = module_build(plan)
+	}
+	if len(entry.source_root) == 0 {
+		return nil
+	}
+	return &entry.built
+}
+
+package_load :: proc(t: ^testing.T, which: Package) -> (loaded: Loaded_Module, ok: bool) {
+	built := package_module(which)
+	if !expect_msg(t, built != nil, "environment names no source for package: enter nix develop") {
+		return {}, false
+	}
+	if !expect_msg(t, len(built.problem) == 0, built.problem) {
+		return {}, false
+	}
+	file := built.file
+	if !expect_val(t, module.validate(file), module.Error.None) {
+		return {}, false
+	}
+	head, _ := module.header(file)
+	mem, alloc_ok := linux.memory_allocate(int(head.memory_size))
+	if !expect_msg(t, alloc_ok, "the host gave no memory for the module") {
+		return {}, false
+	}
+	module.copy_segments(file, mem)
+	if !expect_val(t, module.rebase(file, mem, uintptr(raw_data(mem))), module.Error.None) {
+		_ = linux.memory_free(mem)
+		return {}, false
+	}
+	for index in u32(1) ..< module.count(file, .Segments) {
+		segment, _ := module.record(file, .Segments, index, module.Segment)
+		if .Execute in segment.flags {
+			seg_slice := mem[segment.memory_offset : segment.memory_offset + segment.memory_size]
+			_ = expect_msg(t, linux.memory_protect(seg_slice, linux.PROT_READ | linux.PROT_EXEC), "mprotect RX failed")
+		}
+	}
+	return Loaded_Module{file = file, memory = mem}, true
+}
+
+package_unload :: proc(loaded: Loaded_Module) {
+	_ = linux.memory_free(loaded.memory)
+}
+
+export_of :: proc(loaded: Loaded_Module, name: string) -> rawptr {
+	index := module.export_find(loaded.file, name)
+	assert(index != 0)
+	address, found := module.export_address(loaded.file, uintptr(raw_data(loaded.memory)), index)
+	assert(found)
+	return rawptr(address)
+}
+
+export_number :: proc(loaded: Loaded_Module, name: string) -> i64 {
+	return i64(module.export_find(loaded.file, name))
+}
+
+// System V AMD64 two-register (rax:rdx) call trampoline for Modus_Answer
+// exports: Formula v0.4.3 passes non-scalar struct returns via hidden sret in
+// rdi, whereas Clang returns 16-byte Modus_Answer directly in rax:rdx.
+C_Call_Frame :: struct {
+	fn_ptr: u64,
+	a0:     u64,
+	a1:     u64,
+	a2:     u64,
+	a3:     u64,
+	a4:     u64,
+	a5:     u64,
+	a6:     u64,
+	a7:     u64,
+	out_ax: u64,
+	out_dx: u64,
+}
+#assert(size_of(C_Call_Frame) == 88)
+
+@(private = "file")
+c_answer_trampoline_once: sync.Once
+@(private = "file")
+c_answer_trampoline_fn: proc "c" (frame: ^C_Call_Frame)
+
+@(private = "file")
+c_answer_trampoline :: proc() -> proc "c" (frame: ^C_Call_Frame) {
+	if sync.once_begin(&c_answer_trampoline_once) {
+		defer sync.once_complete(&c_answer_trampoline_once)
+		page, ok := linux.memory_allocate(4096)
+		assert(ok)
+		code := [68]u8{
+			0x53,                               // push rbx
+			0x48, 0x83, 0xEC, 0x10,             // sub rsp, 16
+			0x48, 0x89, 0xFB,                   // mov rbx, rdi
+			0x4C, 0x8B, 0x53, 0x38,             // mov r10, [rbx + 0x38] (a6)
+			0x4C, 0x89, 0x14, 0x24,             // mov [rsp + 0], r10
+			0x4C, 0x8B, 0x53, 0x40,             // mov r10, [rbx + 0x40] (a7)
+			0x4C, 0x89, 0x54, 0x24, 0x08,       // mov [rsp + 8], r10
+			0x48, 0x8B, 0x03,                   // mov rax, [rbx + 0x00] (fn_ptr)
+			0x48, 0x8B, 0x7B, 0x08,             // mov rdi, [rbx + 0x08] (a0)
+			0x48, 0x8B, 0x73, 0x10,             // mov rsi, [rbx + 0x10] (a1)
+			0x48, 0x8B, 0x53, 0x18,             // mov rdx, [rbx + 0x18] (a2)
+			0x48, 0x8B, 0x4B, 0x20,             // mov rcx, [rbx + 0x20] (a3)
+			0x4C, 0x8B, 0x43, 0x28,             // mov r8,  [rbx + 0x28] (a4)
+			0x4C, 0x8B, 0x4B, 0x30,             // mov r9,  [rbx + 0x30] (a5)
+			0xFF, 0xD0,                         // call rax
+			0x48, 0x89, 0x43, 0x48,             // mov [rbx + 0x48], rax (out_ax)
+			0x48, 0x89, 0x53, 0x50,             // mov [rbx + 0x50], rdx (out_dx)
+			0x48, 0x83, 0xC4, 0x10,             // add rsp, 16
+			0x5B,                               // pop rbx
+			0xC3,                               // ret
+		}
+		_ = memory.bytes_copy(page[:len(code)], code[:])
+		assert(linux.memory_protect(page, linux.PROT_READ | linux.PROT_EXEC))
+		c_answer_trampoline_fn = transmute(proc "c" (frame: ^C_Call_Frame))raw_data(page)
+	}
+	return c_answer_trampoline_fn
+}
+
+call_c_answer :: proc(
+	fn_ptr: rawptr,
+	a0: u64 = 0,
+	a1: u64 = 0,
+	a2: u64 = 0,
+	a3: u64 = 0,
+	a4: u64 = 0,
+	a5: u64 = 0,
+	a6: u64 = 0,
+	a7: u64 = 0,
+) -> Answer {
+	frame := C_Call_Frame{
+		fn_ptr = u64(uintptr(fn_ptr)),
+		a0     = a0,
+		a1     = a1,
+		a2     = a2,
+		a3     = a3,
+		a4     = a4,
+		a5     = a5,
+		a6     = a6,
+		a7     = a7,
+	}
+	tramp := c_answer_trampoline()
+	tramp(&frame)
+	return Answer{
+		outcome = call_outcome.Call_Outcome(frame.out_ax),
+		value   = i64(frame.out_dx),
+	}
+}
+
+ptr_arg :: proc "contextless" (p: rawptr) -> u64 {
+	return u64(uintptr(p))
+}
+
+text_of :: proc "contextless" (value: string) -> Text {
+	return Text{address = raw_data(value), count = u64(len(value))}
+}
+
+place_read :: proc "contextless" (bytes: []u8) -> module.Table_Place {
+	return module.Table_Place{address = u64(uintptr(raw_data(bytes))), count = u64(len(bytes)), capacity = u64(len(bytes))}
+}
+
+place_append :: proc "contextless" (bytes: []u8) -> module.Table_Place {
+	return module.Table_Place{address = u64(uintptr(raw_data(bytes))), count = 0, capacity = u64(len(bytes))}
+}
+
+place_of_records :: proc "contextless" (records: []$T) -> module.Table_Place {
+	return module.Table_Place{address = u64(uintptr(raw_data(records))), count = 0, capacity = u64(len(records))}
+}
+
+expect_refusal :: proc(
+	t: ^testing.T,
+	answer: Answer,
+	error: errors.Error_Record,
+	outcome: call_outcome.Call_Outcome,
+	kind: errors.Kind,
+	argument: i64,
+	operation: i64,
+	location := #caller_location,
+) -> bool {
+	ok := expect_val(t, answer.outcome, outcome, location)
+	ok = expect_val(t, answer.value, i64(0), location) && ok
+	ok = expect_val(t, errors.Kind(error.kind), kind, location) && ok
+	ok = expect_val(t, error.argument, argument, location) && ok
+	ok = expect_val(t, error.operation, operation, location) && ok
+	return ok
+}
+
+expect_freestanding :: proc(t: ^testing.T, which: Package) {
+	built := package_module(which)
+	if !expect_msg(t, built != nil, "the environment names no source for package") {
+		return
+	}
+	if !expect_msg(t, len(built.problem) == 0, built.problem) {
+		return
+	}
+	_ = expect_msg(t, len(built.undefined_symbols) == 0, "package needs symbols that no file defines")
+	_ = expect_msg(t, len(built.headers_outside) == 0, "package read headers outside its folders")
+	_ = expect_msg(t, len(built.host_instruction_lines) == 0, "package holds instructions that reach the host")
+	_ = expect_val(t, module.count(built.file, .Imports), u32(1))
+
+	buf: [256]u8
+	a := memory.arena_make(buf[:])
+	v := [2]format.Value{format.value(package_name(which)), format.value(len(built.file))}
+	print_line(fmt_text(&a, "{}: a module of {} bytes", v[:]))
+}
+
+// ============================================================================
+// Complete Pure-Formula PNG Reference Decoder (1/2/4/8/16-bit, color types
+// 0/2/3/4/6, PLTE, tRNS, Adam7 interlace) for verifying stb_image against the
+// full official PNG suite without Odin core:image/png.
+// ============================================================================
+
+Png_Reference_Image :: struct {
+	width:            int,
+	height:           int,
+	channels:         int,
+	bits_per_channel: int,
+	pixels:           []u8, // RGBA8 (high byte of 16-bit samples, matching stb_image)
+}
+
+@(private = "file")
+png_paeth :: proc "contextless" (a: u8, b: u8, c: u8) -> u8 {
+	ia := int(a)
+	ib := int(b)
+	ic := int(c)
+	p := ia + ib - ic
+	pa := p - ia
+	if pa < 0 do pa = -pa
+	pb := p - ib
+	if pb < 0 do pb = -pb
+	pc := p - ic
+	if pc < 0 do pc = -pc
+	if pa <= pb && pa <= pc do return a
+	if pb <= pc do return b
+	return c
+}
+
+@(private = "file")
+png_unfilter_pass :: proc "contextless" (raw: []u8, width: int, height: int, bits_per_pixel: int) -> (ok: bool) {
+	if width == 0 || height == 0 do return true
+	bpp := (bits_per_pixel + 7) / 8
+	if bpp < 1 do bpp = 1
+	row_bytes := (width * bits_per_pixel + 7) / 8
+	stride := 1 + row_bytes
+	if len(raw) < height * stride do return false
+	for y in 0 ..< height {
+		row_off := y * stride
+		filter := raw[row_off]
+		cur := raw[row_off + 1 : row_off + stride]
+		has_prev := y > 0
+		prev_off := (y - 1) * stride + 1
+		switch filter {
+		case 0:
+		case 1:
+			for x in bpp ..< row_bytes {
+				cur[x] = cur[x] + cur[x - bpp]
+			}
+		case 2:
+			if has_prev {
+				prev := raw[prev_off : prev_off + row_bytes]
+				for x in 0 ..< row_bytes {
+					cur[x] = cur[x] + prev[x]
+				}
+			}
+		case 3:
+			for x in 0 ..< row_bytes {
+				left := cur[x - bpp] if x >= bpp else u8(0)
+				up := raw[prev_off + x] if has_prev else u8(0)
+				cur[x] = cur[x] + u8((int(left) + int(up)) >> 1)
+			}
+		case 4:
+			for x in 0 ..< row_bytes {
+				left := cur[x - bpp] if x >= bpp else u8(0)
+				up := raw[prev_off + x] if has_prev else u8(0)
+				up_left := raw[prev_off + x - bpp] if (has_prev && x >= bpp) else u8(0)
+				cur[x] = cur[x] + png_paeth(left, up, up_left)
+			}
+		case:
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+png_scale_gray :: proc "contextless" (sample: u32, bit_depth: int) -> u8 {
+	switch bit_depth {
+	case 1: return u8(255) if sample != 0 else u8(0)
+	case 2: return u8(sample * 85)
+	case 4: return u8(sample * 17)
+	case 8: return u8(sample)
+	case 16: return u8(sample >> 8)
+	}
+	return 0
+}
+
+@(private = "file")
+png_emit_pass_rgba :: proc "contextless" (
+	dst: []u8,
+	full_width: int,
+	raw: []u8,
+	pass_w: int,
+	pass_h: int,
+	x0: int,
+	y0: int,
+	dx: int,
+	dy: int,
+	bit_depth: int,
+	color_type: u8,
+	palette: []u8,
+	trns: []u8,
+) {
+	if pass_w == 0 || pass_h == 0 do return
+	spp := 1
+	switch color_type {
+	case 0, 3: spp = 1
+	case 2:    spp = 3
+	case 4:    spp = 2
+	case 6:    spp = 4
+	}
+	bits_per_pixel := spp * bit_depth
+	row_bytes := (pass_w * bits_per_pixel + 7) / 8
+	stride := 1 + row_bytes
+
+	for py in 0 ..< pass_h {
+		row := raw[py * stride + 1 : py * stride + stride]
+		dy_pos := y0 + py * dy
+		for px in 0 ..< pass_w {
+			dx_pos := x0 + px * dx
+			out := (dy_pos * full_width + dx_pos) * 4
+			r, g, b, a: u8 = 0, 0, 0, 255
+
+			if bit_depth < 8 {
+				bit_pos := px * bit_depth
+				byte_val := row[bit_pos / 8]
+				shift := u32(8 - bit_depth - (bit_pos % 8))
+				mask := u32((1 << u32(bit_depth)) - 1)
+				sample := (u32(byte_val) >> shift) & mask
+				if color_type == 3 {
+					idx := int(sample)
+					if idx * 3 + 2 < len(palette) {
+						r = palette[idx * 3 + 0]
+						g = palette[idx * 3 + 1]
+						b = palette[idx * 3 + 2]
+					}
+					if idx < len(trns) do a = trns[idx]
+				} else {
+					v := png_scale_gray(sample, bit_depth)
+					r, g, b = v, v, v
+					if len(trns) >= 2 && u32(be_read_u16(trns, 0)) == sample {
+						a = 0
+					}
+				}
+			} else if bit_depth == 8 {
+				off := px * spp
+				switch color_type {
+				case 0:
+					v := row[off]
+					r, g, b = v, v, v
+					if len(trns) >= 2 && be_read_u16(trns, 0) == u16(v) do a = 0
+				case 2:
+					r, g, b = row[off], row[off + 1], row[off + 2]
+					if len(trns) >= 6 &&
+						be_read_u16(trns, 0) == u16(r) &&
+						be_read_u16(trns, 2) == u16(g) &&
+						be_read_u16(trns, 4) == u16(b) {
+						a = 0
+					}
+				case 3:
+					idx := int(row[off])
+					if idx * 3 + 2 < len(palette) {
+						r = palette[idx * 3 + 0]
+						g = palette[idx * 3 + 1]
+						b = palette[idx * 3 + 2]
+					}
+					if idx < len(trns) do a = trns[idx]
+				case 4:
+					v := row[off]
+					r, g, b, a = v, v, v, row[off + 1]
+				case 6:
+					r, g, b, a = row[off], row[off + 1], row[off + 2], row[off + 3]
+				}
+			} else {
+				// 16-bit per channel: take high byte (matching stb_image stbi_load).
+				off := px * spp * 2
+				switch color_type {
+				case 0:
+					s0 := be_read_u16(row, off)
+					v := u8(s0 >> 8)
+					r, g, b = v, v, v
+					if len(trns) >= 2 && be_read_u16(trns, 0) == s0 do a = 0
+				case 2:
+					s0 := be_read_u16(row, off)
+					s1 := be_read_u16(row, off + 2)
+					s2 := be_read_u16(row, off + 4)
+					r, g, b = u8(s0 >> 8), u8(s1 >> 8), u8(s2 >> 8)
+					if len(trns) >= 6 &&
+						be_read_u16(trns, 0) == s0 &&
+						be_read_u16(trns, 2) == s1 &&
+						be_read_u16(trns, 4) == s2 {
+						a = 0
+					}
+				case 4:
+					v := row[off]
+					r, g, b, a = v, v, v, row[off + 2]
+				case 6:
+					r, g, b, a = row[off], row[off + 2], row[off + 4], row[off + 6]
+				}
+			}
+			dst[out + 0] = r
+			dst[out + 1] = g
+			dst[out + 2] = b
+			dst[out + 3] = a
+		}
+	}
+}
+
+png_reference_decode :: proc(arena: ^memory.Arena, data: []u8) -> (img: Png_Reference_Image, ok: bool) {
+	sig := [8]u8{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}
+	if len(data) < 33 do return {}, false
+	for i in 0 ..< 8 {
+		if data[i] != sig[i] do return {}, false
+	}
+	if be_read_u32(data, 8) != 13 do return {}, false
+	if string(data[12:16]) != "IHDR" do return {}, false
+	if compress.crc32(data[12:29]) != be_read_u32(data, 29) do return {}, false
+
+	width := int(be_read_u32(data, 16))
+	height := int(be_read_u32(data, 20))
+	bit_depth := int(data[24])
+	color_type := data[25]
+	compression := data[26]
+	filter_method := data[27]
+	interlace := data[28]
+	if width <= 0 || height <= 0 || compression != 0 || filter_method != 0 || interlace > 1 {
+		return {}, false
+	}
+	spp := 0
+	switch color_type {
+	case 0: spp = 1
+	case 2: spp = 3
+	case 3: spp = 1
+	case 4: spp = 2
+	case 6: spp = 4
+	case:   return {}, false
+	}
+	if bit_depth != 1 && bit_depth != 2 && bit_depth != 4 && bit_depth != 8 && bit_depth != 16 {
+		return {}, false
+	}
+
+	idat := collections.array_make(arena, u8)
+	palette: []u8
+	trns: []u8
+	seen_iend := false
+	cursor := 33
+	for cursor + 12 <= len(data) {
+		clen := int(be_read_u32(data, cursor))
+		if clen < 0 || cursor + 12 + clen > len(data) do return {}, false
+		ctype := string(data[cursor + 4 : cursor + 8])
+		payload := data[cursor + 8 : cursor + 8 + clen]
+		expected_crc := be_read_u32(data, cursor + 8 + clen)
+		if compress.crc32(data[cursor + 4 : cursor + 8 + clen]) != expected_crc do return {}, false
+		if ctype == "PLTE" {
+			palette = payload
+		} else if ctype == "tRNS" {
+			trns = payload
+		} else if ctype == "IDAT" {
+			for b in payload do _ = collections.array_append(&idat, b)
+		} else if ctype == "IEND" {
+			seen_iend = true
+			break
+		}
+		cursor += 12 + clen
+	}
+	if !seen_iend || idat.count == 0 do return {}, false
+
+	bpp := spp * bit_depth
+	raw_total := 0
+	if interlace == 0 {
+		raw_total = height * (1 + (width * bpp + 7) / 8)
+	} else {
+		x0 := [7]int{0, 4, 0, 2, 0, 1, 0}
+		y0 := [7]int{0, 0, 4, 0, 2, 0, 1}
+		dx := [7]int{8, 8, 4, 4, 2, 2, 1}
+		dy := [7]int{8, 8, 8, 4, 4, 2, 2}
+		for pass in 0 ..< 7 {
+			pw := (width - x0[pass] + dx[pass] - 1) / dx[pass]
+			ph := (height - y0[pass] + dy[pass] - 1) / dy[pass]
+			if pw > 0 && ph > 0 {
+				raw_total += ph * (1 + (pw * bpp + 7) / 8)
+			}
+		}
+	}
+
+	raw_buf, raw_ok := memory.arena_allocate_bytes(arena, raw_total + 16, 1)
+	if !raw_ok do return {}, false
+	written, zerr := compress.zlib_decompress_into(raw_buf, collections.array_slice(&idat))
+	if zerr != .None || written != raw_total do return {}, false
+
+	pixels, pix_ok := memory.arena_allocate_bytes(arena, width * height * 4, 4)
+	if !pix_ok do return {}, false
+
+	if interlace == 0 {
+		if !png_unfilter_pass(raw_buf[:raw_total], width, height, bpp) do return {}, false
+		png_emit_pass_rgba(pixels, width, raw_buf[:raw_total], width, height, 0, 0, 1, 1, bit_depth, color_type, palette, trns)
+	} else {
+		x0 := [7]int{0, 4, 0, 2, 0, 1, 0}
+		y0 := [7]int{0, 0, 4, 0, 2, 0, 1}
+		dx := [7]int{8, 8, 4, 4, 2, 2, 1}
+		dy := [7]int{8, 8, 8, 4, 4, 2, 2}
+		off := 0
+		for pass in 0 ..< 7 {
+			pw := (width - x0[pass] + dx[pass] - 1) / dx[pass]
+			ph := (height - y0[pass] + dy[pass] - 1) / dy[pass]
+			if pw > 0 && ph > 0 {
+				psz := ph * (1 + (pw * bpp + 7) / 8)
+				pass_raw := raw_buf[off : off + psz]
+				if !png_unfilter_pass(pass_raw, pw, ph, bpp) do return {}, false
+				png_emit_pass_rgba(pixels, width, pass_raw, pw, ph, x0[pass], y0[pass], dx[pass], dy[pass], bit_depth, color_type, palette, trns)
+				off += psz
+			}
+		}
+	}
+
+	return Png_Reference_Image{
+		width            = width,
+		height           = height,
+		channels         = 4,
+		bits_per_channel = bit_depth,
+		pixels           = pixels,
+	}, true
+}
