@@ -1,0 +1,2 @@
+name=lexpkgs
+description=A catalog of reproducible, sandboxed software libraries published as content-addressed modules
