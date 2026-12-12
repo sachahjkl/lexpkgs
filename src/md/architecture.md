@@ -6,6 +6,10 @@
 
 ## Design decisions
 
+### Package discovery
+
+`search.tsv` has one row per package in directory name order. Each row gives the directory name, category, space-separated search terms and a short description. Terms can match several packages. They never select a build input. The recipe remains the only source of the version and upstream pin. A search result does not prove that a cache holds a binary.
+
 ### Zero-POSIX buffer and capability contracts
 
 Every package in `pkgs/` exposes an explicit buffer-in, buffer-out or store-VFS ABI:

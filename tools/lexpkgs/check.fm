@@ -318,6 +318,24 @@ recipe_key_from_word :: proc "contextless" (word: string) -> (key: Recipe_Key, k
 // Package discovery and Lex file enumeration
 // ============================================================================
 
+search_catalog_check :: proc(text: string, packages: []string) -> string {
+	remaining := text
+	for name in packages {
+		row, ok := next_line(&remaining)
+		if !ok do return "search.tsv: a package is missing"
+		// The format has three separators before the description.
+		for column in 0 ..< 3 {
+			end := strings.index_byte(row, '\t')
+			if end < 1 || len(strings.trim_space(row[:end])) == 0 do return "search.tsv: expected a name, category, terms and description"
+			if column == 0 && row[:end] != name do return "search.tsv: list each package once in directory name order"
+			row = row[end+1:]
+		}
+		if len(strings.trim_space(row)) == 0 || strings.index_byte(row, '\t') >= 0 do return "search.tsv: expected one description"
+	}
+	if len(remaining) != 0 do return "search.tsv: unexpected package row"
+	return ""
+}
+
 // discover_packages returns all sorted package folder names under <root>/pkgs.
 discover_packages :: proc(arena: ^memory.Arena, root: string) -> (names: []string, err_msg: string) {
 	pkgs_dir := join2(arena, root, "pkgs")
@@ -877,6 +895,13 @@ check_repository :: proc(arena: ^memory.Arena, root: string, phases: Check_Phase
 		} else if len(packages) == 0 {
 			_ = collections.array_append(&problems, "pkgs/ contains no package directories")
 		} else {
+			if data, read := os.read_entire_file(arena, join2(arena, root, "search.tsv")); read {
+				if issue := search_catalog_check(string(data), packages); len(issue) > 0 {
+					_ = collections.array_append(&problems, issue)
+				}
+			} else {
+				_ = collections.array_append(&problems, "cannot read search.tsv")
+			}
 			for pkg_name in packages {
 				pkg_dir := join3(arena, root, "pkgs", pkg_name)
 				for req in required_pkg_files {

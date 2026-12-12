@@ -14,6 +14,8 @@ A catalog of reproducible, sandboxed software libraries published as content-add
 
 ### Packages
 
+Search by name, category, alias or task in [the package index](search.tsv). Keep one tab-separated row per package in directory name order. Run `lexpkgs check` after each change.
+
 | Package | Role |
 |---|---|
 | `pkgs/modus_sdk/` | Application helper package for capability checks, program-tree asset lookups, and linear arenas |

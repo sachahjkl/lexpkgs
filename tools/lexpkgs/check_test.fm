@@ -227,6 +227,12 @@ run_all :: proc() -> int {
 	arena := memory.arena_make(slab)
 
 	t: testing.T
+	names := [1]string{"sqlite"}
+	row := "sqlite\tDatabase\tsqlite3 db\tQuery data.\n"
+	testing.expect(&t, len(chk.search_catalog_check("", names[:])) > 0, "missing package")
+	testing.expect(&t, len(chk.search_catalog_check("sqlite\tSQL\t\tQuery", names[:])) > 0, "missing search terms")
+	testing.expect(&t, len(chk.search_catalog_check(row + row, names[:])) > 0, "duplicate package")
+	testing.expect(&t, chk.search_catalog_check(row, names[:]) == "", "complete package")
 	test_command_parse(&t, &arena)
 	test_posix_include_scanner(&t)
 	test_formula_freestanding_import_guard(&t)
