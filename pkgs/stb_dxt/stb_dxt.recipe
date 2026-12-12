@@ -1,0 +1,12 @@
+recipe: stb_dxt
+version: 1.12
+license: MIT OR Unlicense
+source: https://github.com/nothings/stb/archive/f58f558c120e9b32c217290b80bad1a0729fbb2c.tar.gz
+source_hash: sha256-vhpdrZrDj0Lvir8AvX23dhAWYbd2A/gy/MC66EPYKEY=
+unpack: tar.gz
+root: stb-f58f558c120e9b32c217290b80bad1a0729fbb2c
+runtime: thin_libc
+adapter: stb_dxt_entry.c
+manifest: stb_dxt.manifest
+test: refuse partial blocks and short output buffers without changing the destination
+test: encode one-channel and two-channel blocks and check the endpoints and indices

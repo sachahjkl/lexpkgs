@@ -41,6 +41,7 @@ Package :: enum u8 {
 	Stb_Truetype    = 5,
 	Stb_Vorbis      = 6,
 	Miniaudio       = 7,
+	Stb_Dxt         = 8,
 }
 
 package_name :: proc "contextless" (which: Package) -> string {
@@ -53,6 +54,7 @@ package_name :: proc "contextless" (which: Package) -> string {
 	case .Stb_Truetype:    return "stb_truetype"
 	case .Stb_Vorbis:      return "stb_vorbis"
 	case .Miniaudio:       return "miniaudio"
+	case .Stb_Dxt:         return "stb_dxt"
 	}
 	return ""
 }
@@ -67,6 +69,7 @@ package_source_variable :: proc "contextless" (which: Package) -> string {
 	case .Stb_Truetype:    return "STB_TRUETYPE_SOURCE"
 	case .Stb_Vorbis:      return "STB_VORBIS_SOURCE"
 	case .Miniaudio:       return "MINIAUDIO_SOURCE"
+	case .Stb_Dxt:         return "STB_DXT_SOURCE"
 	}
 	return ""
 }
@@ -1315,7 +1318,7 @@ Package_Build :: struct {
 }
 
 @(private = "file")
-package_builds: [8]Package_Build
+package_builds: [int(max(Package)) + 1]Package_Build
 
 package_module :: proc(which: Package) -> ^Built_Module {
 	entry := &package_builds[int(which)]

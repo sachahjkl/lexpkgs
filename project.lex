@@ -15,6 +15,7 @@ lexicon {
   outputs = {
     default = described(recipe(modus.catalog.modules.host, package_build("modus_sdk", "pkgs/modus_sdk", 4 MiB)), { about = "Builds the modus_sdk helper module." }),
     modus_sdk = described(recipe(modus.catalog.modules.host, package_build("modus_sdk", "pkgs/modus_sdk", 4 MiB)), { about = "Builds the modus_sdk helper module." }),
+    stb_dxt = described(recipe(modus.catalog.modules.host, package_build("stb_dxt", "pkgs/stb_dxt", 8 MiB)), { about = "Builds the stb_dxt encoder module." }),
     stb_image = described(recipe(modus.catalog.modules.host, package_build("stb_image", "pkgs/stb_image", 8 MiB)), { about = "Builds the stb_image decoder module." }),
     stb_image_write = described(recipe(modus.catalog.modules.host, package_build("stb_image_write", "pkgs/stb_image_write", 8 MiB)), { about = "Builds the stb_image_write encoder module." }),
     stb_truetype = described(recipe(modus.catalog.modules.host, package_build("stb_truetype", "pkgs/stb_truetype", 8 MiB)), { about = "Builds the stb_truetype rasterizer module." }),

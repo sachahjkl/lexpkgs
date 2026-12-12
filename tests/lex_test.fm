@@ -152,8 +152,8 @@ lex_declarations_evaluate :: proc(t: ^testing.T) {
 
 	catalog := lex_catalog(&arena)
 	root := harness.repository_folder(&arena)
-	packages := [9]string{"modus_sdk", "stb_image", "stb_image_write", "stb_truetype", "stb_vorbis", "miniaudio", "sqlite", "lua", "zstd"}
-	root_outputs := [10]string{"default", "modus_sdk", "stb_image", "stb_image_write", "stb_truetype", "stb_vorbis", "miniaudio", "sqlite", "lua", "zstd"}
+	packages := [10]string{"modus_sdk", "stb_dxt", "stb_image", "stb_image_write", "stb_truetype", "stb_vorbis", "miniaudio", "sqlite", "lua", "zstd"}
+	root_outputs := [11]string{"default", "modus_sdk", "stb_dxt", "stb_image", "stb_image_write", "stb_truetype", "stb_vorbis", "miniaudio", "sqlite", "lua", "zstd"}
 
 	check_folder :: proc(t: ^testing.T, arena: ^memory.Arena, folder, name, catalog: string, outputs: []string) {
 		proj_bytes, proj_ok := os.read_entire_file(arena, harness.concat(arena, []string{folder, "/project.lex"}))

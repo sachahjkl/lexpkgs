@@ -2,6 +2,7 @@ lua	Scripting	lua5 interpreter scripts	Run Lua scripts in a sandbox with a calle
 miniaudio	Audio	mixer resampler pcm	Mix and resample 16-bit audio buffers.
 modus_sdk	Development	sdk capabilities assets	Check capabilities, validate asset paths and allocate memory for applications.
 sqlite	Database	sqlite3 sql db database	Query relational data in a private store and track changed ranges.
+stb_dxt	Images	bc4 bc5 rgtc texture compressor	Compress 4 by 4 texture blocks with one or two channels.
 stb_image	Images	stbi png bmp tga decoder	Decode PNG, BMP and TGA images into RGBA pixels.
 stb_image_write	Images	stbiw png bmp tga encoder	Write RGBA pixels as PNG, BMP or TGA images.
 stb_truetype	Typography	stbtt ttf fonts glyphs	Read TrueType font metrics and render glyphs as alpha bitmaps.

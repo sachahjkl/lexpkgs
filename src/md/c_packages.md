@@ -4,6 +4,8 @@ A C package of `lexpkgs` turns one C library of others into one modus module: th
 
 ## Purpose
 
+The texture encoder accepts one 4 by 4 block. Its one or two channels select BC4 or BC5. The block format fixes all sizes. A local output block keeps an overlapping input intact until compression ends. The caller can append a block without an allocator.
+
 - A process of modus loads a library of others as its own module, and calls it through typed exports.
 - Each export does what its description says. If it cannot do its job, it gives a typed refusal. It never gives a success that did no work.
 - Each C package has one form: the same files, the same names, the same error form.

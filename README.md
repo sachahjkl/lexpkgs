@@ -19,6 +19,7 @@ Search by name, category, alias or task in [the package index](search.tsv). Keep
 | Package | Role |
 |---|---|
 | `pkgs/modus_sdk/` | Application helper package for capability checks, program-tree asset lookups, and linear arenas |
+| `pkgs/stb_dxt/` | BC4 and BC5 texture block encoder |
 | `pkgs/stb_image/` | PNG, BMP and TGA decoder into RGBA pixels |
 | `pkgs/stb_image_write/` | PNG, BMP and TGA encoder of RGBA pixels |
 | `pkgs/stb_truetype/` | Font metrics and glyph rasterizer |

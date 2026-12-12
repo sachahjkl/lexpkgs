@@ -1,0 +1,19 @@
+module: stb_dxt
+about: Compress a 4 by 4 texture block as BC4 or BC5.
+library: no
+
+record Error_Record size=56
+  field kind offset=0 type=i64
+  field unit offset=8 type=i64
+  field operation offset=16 type=i64
+  field argument offset=24 type=i64
+  field value offset=32 type=i64
+  field limit offset=40 type=i64
+  field found offset=48 type=i64
+
+export stb_dxt_encode
+  about: Append a BC4 block for 16 R8 bytes or a BC5 block for 32 interleaved RG8 bytes. Return the number of bytes appended.
+  param pixels: bytes(read)
+  param encoded: bytes(append)
+  result: integer
+  error_record: Error_Record

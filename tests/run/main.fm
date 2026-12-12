@@ -38,7 +38,7 @@ main :: proc() -> int {
 		filters = args[1:]
 	}
 
-	entries := [32]Test_Entry{
+	entries := [?]Test_Entry{
 		{"modus_sdk_arena_and_capability_checks", tests.modus_sdk_arena_and_capability_checks},
 		{"lex_declarations_evaluate", tests.lex_declarations_evaluate},
 		{"lex_declarations_refuse_wrong_files", tests.lex_declarations_refuse_wrong_files},
@@ -54,6 +54,7 @@ main :: proc() -> int {
 		{"miniaudio_refuses_bad_arguments", tests.miniaudio_refuses_bad_arguments},
 		{"miniaudio_resamples_real_signals", tests.miniaudio_resamples_real_signals},
 		{"miniaudio_mixes_known_signals", tests.miniaudio_mixes_known_signals},
+		{"stb_dxt_blocks", tests.stb_dxt_blocks},
 		{"stb_image_builds_freestanding", tests.stb_image_builds_freestanding},
 		{"stb_image_refuses_bad_arguments", tests.stb_image_refuses_bad_arguments},
 		{"stb_image_decodes_the_primary_png_suite", tests.stb_image_decodes_the_primary_png_suite},
