@@ -14,6 +14,8 @@ A catalog of reproducible, sandboxed software libraries published as content-add
 
 ### Packages
 
+With `modustool` on your PATH, run `lexpkgs search SQL database` from this checkout. It searches the descriptions in `project.lex` without building packages.
+
 Search by name, category, alias or task in [the package index](search.tsv). Keep one tab-separated row per package in directory name order. Run `lexpkgs check` after each change.
 
 | Package | Role |

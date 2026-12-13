@@ -3,6 +3,7 @@
 //
 // Commands:
 //   list                List all catalog packages in sorted order.
+//   search <words>      Search the outputs of project.lex with modustool.
 //   check               Validate package manifests, Lex files, zero-POSIX rules,
 //                       CHANGELOG.md, changelog.d/, ROADMAP.md, and src/md/.
 //   publish [package]   Print deterministic modustool build and QUIC publication
@@ -255,6 +256,15 @@ main :: proc() -> int {
 	switch options.kind {
 	case .List:
 		code = run_list(&arena, ".")
+	case .Search:
+		command := collections.array_make(&arena, string)
+		for arg in ([4]string{"modustool", "lex", "search", "."}) {
+			_ = collections.array_append(&command, arg)
+		}
+		for word in options.search_words {
+			_ = collections.array_append(&command, word)
+		}
+		if !run_command(&arena, collections.array_slice(&command)) do code = .Failure
 	case .Check:
 		code = run_check(&arena, ".")
 	case .Publish:

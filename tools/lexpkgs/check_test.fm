@@ -51,6 +51,15 @@ test_command_parse :: proc(t: ^testing.T, arena: ^memory.Arena) {
 	_, err = chk.command_parse(arena, a_unknown[:])
 	testing.expect(t, len(err) > 0, "unknown command must be refused")
 
+	a_search := [3]string{"search", "SQL", "database"}
+	_, err = chk.command_parse(arena, a_search[:1])
+	testing.expect(t, len(err) > 0, "search requires a word")
+	query, problem := chk.command_parse(arena, a_search[:])
+	testing.expect(t, len(problem) == 0 && query.kind == chk.Command_Kind.Search && len(query.search_words) == 2, "search keeps both words")
+	a_search[2] = "--help"
+	_, err = chk.command_parse(arena, a_search[:])
+	testing.expect(t, len(err) > 0, "search cannot pass tool options")
+
 	a_list_extra := [2]string{"list", "extra"}
 	_, err = chk.command_parse(arena, a_list_extra[:])
 	testing.expect(t, len(err) > 0, "list with extra argument must be refused")

@@ -23,6 +23,7 @@ Command_Kind :: enum u8 {
 	Check   = 1,
 	Publish = 2,
 	Test    = 3,
+	Search  = 4,
 }
 
 // Strong domain types for CLI endpoints, package names, hashes, and line indices.
@@ -38,6 +39,7 @@ Command_Options :: struct {
 	package_name: Package_Name,
 	cache_target: Cache_Endpoint,
 	test_names:   []string,
+	search_words: []string,
 }
 
 // Format property: changelog fragment subjects hold at most 48 bytes.
@@ -191,7 +193,7 @@ next_line :: proc "contextless" (remaining: ^string) -> (line: string, ok: bool)
 command_parse :: proc(arena: ^memory.Arena, args: []string) -> (options: Command_Options, problem: string) {
 	options.cache_target = DEFAULT_CACHE_ENDPOINT
 	if len(args) == 0 {
-		return {}, "missing command; use `list`, `check`, `publish [package]`, or `test [name...]`"
+		return {}, "missing command; use `list`, `search <words>`, `check`, `publish [package]`, or `test [name...]`"
 	}
 	switch args[0] {
 	case "list":
@@ -205,6 +207,14 @@ command_parse :: proc(arena: ^memory.Arena, args: []string) -> (options: Command
 			return {}, "`check` takes no arguments"
 		}
 		options.kind = .Check
+		return options, ""
+	case "search":
+		if len(args) < 2 do return {}, "`search` requires at least one word"
+		for word in args[1:] {
+			if len(word) == 0 || word[0] == '-' do return {}, "give a search word, not an option or an empty string"
+		}
+		options.kind = .Search
+		options.search_words = args[1:]
 		return options, ""
 	case "test":
 		options.kind = .Test
@@ -236,7 +246,7 @@ command_parse :: proc(arena: ^memory.Arena, args: []string) -> (options: Command
 		return options, ""
 	}
 	v := [1]format.Value{format.value(args[0])}
-	return {}, fmt_text(arena, "unknown command `{}`; use `list`, `check`, `publish [package]`, or `test [name...]`", v[:])
+	return {}, fmt_text(arena, "unknown command `{}`; use `list`, `search <words>`, `check`, `publish [package]`, or `test [name...]`", v[:])
 }
 
 // test_build_command returns the Formula build command that compiles the
