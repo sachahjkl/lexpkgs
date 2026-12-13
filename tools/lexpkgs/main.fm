@@ -6,8 +6,7 @@
 //   search <words>      Search the outputs of project.lex with modustool.
 //   check               Validate package manifests, Lex files, zero-POSIX rules,
 //                       CHANGELOG.md, changelog.d/, ROADMAP.md, and src/md/.
-//   publish [package]   Print deterministic modustool build and QUIC publication
-//                       commands targeting cache.modus.systems:5010.
+//   build, publish, verify    Package libraries or check a signed batch.
 //   test [name...]      Build each C package into a module of modus and run the
 //                       tests of tests/ with real data, or only the named tests.
 module lexpkgs_tool
@@ -206,18 +205,46 @@ run_publish :: proc(arena: ^memory.Arena, root: string, options: chk.Command_Opt
 		return .Failure
 	}
 
-	hdr_args := [1]format.Value{format.value(string(options.cache_target))}
-	write_out_line(chk.fmt_text(arena, "# lexpkgs signed publication plan for {}", hdr_args[:]))
-	for name in collections.array_slice(&targets) {
-		v2 := [2]format.Value{format.value(name), format.value(name)}
-		write_out_line(chk.fmt_text(arena, "modustool module-build pkgs/{} --out build/pkgs/{}", v2[:]))
-		write_out_line(chk.fmt_text(arena, "# Inside modus console (configured for {}):", hdr_args[:]))
-		v1 := [1]format.Value{format.value(name)}
-		write_out_line(chk.fmt_text(arena, "#   pkg = \"{}\" |> recipes.build_project(\"build_only\")", v1[:]))
-		write_out_line("#   pub = pkg.recipe |> recipes.publish")
-		write_out_line(chk.fmt_text(arena, "#   verified = \"{}\" |> recipes.build_project(\"verify\")", v1[:]))
+	abs, resolved := resolve_root(arena, root)
+	if !resolved do return .Failure
+	folder := chk.join2(arena, abs, "build/libraries")
+	action := "verify"
+	if options.kind != .Verify {
+		action = "build" if options.kind == .Build else "publish"
+		if !run_lex_check(arena, root) do return .Failure
+		modus, found := os.environment_get(arena, "MODUS_SOURCE")
+		if !found || !run_tests_binary(arena, root, modus, []string{"--emit-modules", folder}) do return .Failure
+		sdk := chk.join2(arena, abs, "pkgs/modus_sdk")
+		stage := chk.join2(arena, abs, "build/sdk")
+		if !os.make_directory_all(stage) do return .Failure
+		for file in ([3]string{"module.lex", "exports.fm", "exports_test.fm"}) {
+			from := chk.join2(arena, chk.join2(arena, sdk, "callable"), file)
+			if !run_command(arena, []string{"cp", from, stage}) do return .Failure
+		}
+		if !run_command(arena, []string{"patch", "-s", "-o", chk.join2(arena, stage, "modus_sdk.fm"), chk.join2(arena, sdk, "modus_sdk.fm"), chk.join2(arena, sdk, "callable/header.patch")}) do return .Failure
+		if !run_command(arena, []string{"env", "-C", options.system_root, "nix", "develop", "-c", "modustool", "module-build", stage, "--release", "--out", chk.join2(arena, folder, "modus_sdk.module")}) do return .Failure
 	}
-	return .Ok
+	if !run_command(arena, []string{"cp", chk.join2(arena, abs, "project.lex"), folder}) do return .Failure
+	command := collections.array_make(arena, string)
+	for arg in ([12]string{"env", "-C", options.system_root, "nix", "develop", "-c", "modustool", "cache-libraries", action, folder, "--release", "--jobs=2"}) {
+		_ = collections.array_append(&command, arg)
+	}
+	for name in collections.array_slice(&targets) {
+		_ = collections.array_append(&command, name)
+	}
+	if options.kind != .Build {
+		v := [1]format.Value{format.value(string(options.cache_target))}
+		_ = collections.array_append(&command, chk.fmt_text(arena, "--endpoint={}", v[:]))
+	}
+	if options.kind == .Publish {
+		if !path.is_absolute(options.signer_key) {
+			write_err_line("lexpkgs: give an absolute path for --signer-key")
+			return .Usage
+		}
+		_ = collections.array_append(&command, "--signer-key")
+		_ = collections.array_append(&command, options.signer_key)
+	}
+	return .Ok if run_command(arena, collections.array_slice(&command)) else .Failure
 }
 
 run_test :: proc(arena: ^memory.Arena, root: string, options: chk.Command_Options) -> chk.Exit_Code {
@@ -267,7 +294,7 @@ main :: proc() -> int {
 		if !run_command(&arena, collections.array_slice(&command)) do code = .Failure
 	case .Check:
 		code = run_check(&arena, ".")
-	case .Publish:
+	case .Build, .Publish, .Verify:
 		code = run_publish(&arena, ".", options)
 	case .Test:
 		code = run_test(&arena, ".", options)

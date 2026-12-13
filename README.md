@@ -48,8 +48,25 @@ nix develop
 lexpkgs list
 lexpkgs check
 lexpkgs test
-lexpkgs publish
+lexpkgs build --system ../kernel
+lexpkgs verify --system ../kernel --cache 141.94.218.228:5010
 ```
+
+Use a modus checkout that provides `modustool cache-libraries`.
+`build` runs the C tests, compiles the callable SDK and checks the pinned
+modules in modus. The guest packages each library in an isolated builder.
+The files in `build/libraries` supply the local reference for `verify`.
+Verification uses the public key in the modus checkout.
+
+To publish, give the absolute path to the cache signing key:
+
+```
+lexpkgs publish --system ../kernel --cache 141.94.218.228:5010 --signer-key /path/to/cache_signing_key
+```
+
+Add one package name after the command to select its output.
+Publication repeats the build before signing. The cache uses TCP.
+Each signature binds the packaging recipe to its output tree.
 
 To build the tool directly with Formula:
 

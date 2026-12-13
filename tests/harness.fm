@@ -580,20 +580,162 @@ generate_contract_headers :: proc(arena: ^memory.Arena, output_dir: string) -> s
 // ============================================================================
 
 @(private = "file")
-parse_manifest_export_names :: proc(arena: ^memory.Arena, manifest_text: string) -> []string {
-	names := collections.array_make(arena, string)
-	lines, ok := strings.split_byte(arena, manifest_text, '\n')
-	if !ok do return nil
-	for raw_line in lines {
-		line := strings.trim_space(raw_line)
-		if strings.has_prefix(line, "export ") {
-			name := strings.trim_space(line[len("export "):])
-			if len(name) > 0 {
-				_ = collections.array_append(&names, name)
+manifest_number :: proc(word, prefix: string) -> (u32, bool) {
+	if !strings.has_prefix(word, prefix) || len(word) == len(prefix) do return 0, false
+	value: u64
+	for digit in word[len(prefix):] {
+		if digit < '0' || digit > '9' do return 0, false
+		value = value * 10 + u64(digit - '0')
+		if value > u64(max(u32)) do return 0, false
+	}
+	return u32(value), true
+}
+
+manifest_record_number :: proc(parts: module_file_writer.Module_Parts, name: string) -> u32 {
+	for record, index in parts.records {
+		if record.name == name do return u32(index + 1)
+	}
+	return 0
+}
+
+manifest_parameter :: proc(parts: module_file_writer.Module_Parts, word: string) -> (module.Type, u32, module.Direction, bool) {
+	switch word {
+	case "integer": return .Integer, 0, .Read, true
+	case "integer(size_bytes)": return .Integer, value_kinds.integer_unit_detail(value_kinds.size_in(.Bytes)), .Read, true
+	case "text": return .Text, 0, .Read, true
+	case "bytes(read)": return .Bytes, 0, .Read, true
+	case "bytes(change)": return .Bytes, 0, .Change, true
+	case "bytes(append)": return .Bytes, 0, .Append, true
+	}
+	if strings.has_prefix(word, "record(") && strings.has_suffix(word, ")") {
+		number := manifest_record_number(parts, word[len("record("):len(word)-1])
+		return .Record, number, .Read, number != 0
+	}
+	if strings.has_prefix(word, "table(") && strings.has_suffix(word, ", append)") {
+		number := manifest_record_number(parts, word[len("table("):len(word)-len(", append)")])
+		return .Table, number, .Append, number != 0
+	}
+	if strings.has_prefix(word, "enum(") && strings.has_suffix(word, ")") {
+		for item, index in parts.enums {
+			if item.name == word[len("enum("):len(word)-1] {
+				detail, ok := module.enum_detail_make(u32(index + 1), 0)
+				return .Enum, detail, .Read, ok
 			}
 		}
 	}
-	return collections.array_slice(&names)
+	return .None, 0, .Read, false
+}
+
+// Each declaration owns its indented lines. Their count bounds the storage
+// for its fields, members or parameters. The writer checks the ABI bounds.
+manifest_export :: proc(arena: ^memory.Arena, parts: module_file_writer.Module_Parts, name: string, body: []string) -> (module_file_writer.Export_Part, bool) {
+	item := module_file_writer.Export_Part{name = name}
+	names, names_ok := memory.arena_allocate_slice(arena, string, len(body))
+	types, types_ok := memory.arena_allocate_slice(arena, module.Type, len(body))
+	details, details_ok := memory.arena_allocate_slice(arena, u32, len(body))
+	directions, directions_ok := memory.arena_allocate_slice(arena, module.Direction, len(body))
+	if !names_ok || !types_ok || !details_ok || !directions_ok do return {}, false
+	count := 0
+	for raw in body {
+		line := strings.trim_space(raw)
+		if strings.has_prefix(line, "about: ") {
+			item.about = line[len("about: "):]
+		} else if strings.has_prefix(line, "param ") {
+			colon := strings.index_string(line, ": ")
+			if colon <= len("param ") do return {}, false
+			names[count] = line[len("param "):colon]
+			kind, detail, direction, ok := manifest_parameter(parts, line[colon+2:])
+			if !ok do return {}, false
+			types[count], details[count], directions[count] = kind, detail, direction
+			count += 1
+		} else if line == "result: integer" {
+			item.result = .Integer
+		} else if strings.has_prefix(line, "error_record: ") {
+			item.error_record = manifest_record_number(parts, line[len("error_record: "):])
+			if item.error_record == 0 do return {}, false
+		} else {
+			return {}, false
+		}
+	}
+	item.parameter_names = names[:count]
+	item.parameters = types[:count]
+	item.parameter_details = details[:count]
+	item.parameter_directions = directions[:count]
+	return item, item.result == .Integer
+}
+
+manifest_parts :: proc(arena: ^memory.Arena, text: string) -> (module_file_writer.Module_Parts, bool) {
+	lines, ok := strings.split_byte(arena, text, '\n')
+	if !ok do return {}, false
+	parts: module_file_writer.Module_Parts
+	records := collections.array_make(arena, module_file_writer.Record_Description)
+	enums := collections.array_make(arena, module_file_writer.Enum_Description)
+	exports := collections.array_make(arena, module_file_writer.Export_Part)
+	index := 0
+	for index < len(lines) {
+		line := strings.trim_space(lines[index])
+		index += 1
+		if len(line) == 0 || strings.has_prefix(line, "module: ") || line == "library: no" do continue
+		if strings.has_prefix(line, "about: ") {
+			parts.about = line[len("about: "):]
+			continue
+		}
+		start := index
+		for index < len(lines) && strings.has_prefix(lines[index], "  ") do index += 1
+		body := lines[start:index]
+		words, split_ok := strings.split_byte(arena, line, ' ')
+		if !split_ok || len(words) < 2 do return {}, false
+		switch words[0] {
+		case "record":
+			if len(words) != 3 do return {}, false
+			size, size_ok := manifest_number(words[2], "size=")
+			fields, fields_ok := memory.arena_allocate_slice(arena, module_file_writer.Field_Description, len(body))
+			if !size_ok || !fields_ok do return {}, false
+			for raw, i in body {
+				row, row_ok := strings.split_byte(arena, strings.trim_space(raw), ' ')
+				if !row_ok || len(row) != 4 || row[0] != "field" do return {}, false
+				offset, offset_ok := manifest_number(row[2], "offset=")
+				if !offset_ok do return {}, false
+				field := module_file_writer.Field_Description{name = row[1], offset = offset, type = .Integer}
+				switch row[3] {
+				case "type=i64": field.detail = 8
+				case "type=u8": field.detail, field.unsigned = 1, true
+				case "type=u32": field.detail, field.unsigned = 4, true
+				case "type=u64": field.detail, field.unsigned = 8, true
+				case "type=size_bytes": field.integer_unit = value_kinds.size_in(.Bytes)
+				case:
+					if !strings.has_suffix(row[3], ")") do return {}, false
+					width, width_ok := manifest_number(strings.trim_suffix(row[3], ")"), "type=text(")
+					if !width_ok do return {}, false
+					field.type, field.detail = .Text, width
+				}
+				fields[i] = field
+			}
+			if !collections.array_append(&records, module_file_writer.Record_Description{name = words[1], size = size, fields = fields}) do return {}, false
+			parts.records = collections.array_slice(&records)
+		case "enum":
+			if len(words) != 3 || words[2] != "u8" do return {}, false
+			members, members_ok := memory.arena_allocate_slice(arena, module_file_writer.Member_Description, len(body))
+			if !members_ok do return {}, false
+			for raw, i in body {
+				row, row_ok := strings.split_byte(arena, strings.trim_space(raw), ' ')
+				if !row_ok || len(row) != 4 || row[0] != "member" || row[2] != "=" do return {}, false
+				value, value_ok := manifest_number(row[3], "")
+				if !value_ok || value > u32(max(u8)) do return {}, false
+				members[i] = {name = row[1], value = i64(value)}
+			}
+			if !collections.array_append(&enums, module_file_writer.Enum_Description{name = words[1], size = 1, unsigned = true, members = members}) do return {}, false
+			parts.enums = collections.array_slice(&enums)
+		case "export":
+			if len(words) != 2 do return {}, false
+			item, item_ok := manifest_export(arena, parts, words[1], body)
+			if !item_ok || !collections.array_append(&exports, item) do return {}, false
+		case:
+			return {}, false
+		}
+	}
+	parts.exports = collections.array_slice(&exports)
+	return parts, len(parts.exports) > 0
 }
 
 @(private = "file")
@@ -656,7 +798,7 @@ elf_cstr :: proc "contextless" (elf: []u8, str_off: u64, str_sz: u64, name_idx: 
 }
 
 @(private = "file")
-elf_shared_to_v9_module :: proc(arena: ^memory.Arena, elf: []u8, export_names: []string) -> (out_file: []u8, problem: string) {
+elf_shared_to_v9_module :: proc(arena: ^memory.Arena, elf: []u8, descriptions: module_file_writer.Module_Parts) -> (out_file: []u8, problem: string) {
 	if len(elf) < 64 do return nil, "ELF file shorter than 64-byte header"
 	if elf[0] != 0x7F || elf[1] != 'E' || elf[2] != 'L' || elf[3] != 'F' || elf[4] != 2 || elf[5] != 1 {
 		return nil, "input is not a 64-bit little-endian ELF file"
@@ -797,8 +939,8 @@ elf_shared_to_v9_module :: proc(arena: ^memory.Arena, elf: []u8, export_names: [
 	strtab_sz := le_read_u64(elf, strtab_hdr + 32)
 	sym_count := symtab_sz / 24
 
-	exports_arr := collections.array_make(arena, module_file_writer.Export_Part)
-	for exp_name in export_names {
+	for item, index in descriptions.exports {
+		exp_name := item.name
 		found := false
 		code_offset: u64 = 0
 		for i in u64(0) ..< sym_count {
@@ -819,10 +961,7 @@ elf_shared_to_v9_module :: proc(arena: ^memory.Arena, elf: []u8, export_names: [
 		if !found {
 			return nil, concat(arena, []string{"manifest export not found in linked ELF: ", exp_name})
 		}
-		_ = collections.array_append(&exports_arr, module_file_writer.Export_Part{
-			name        = exp_name,
-			code_offset = code_offset,
-		})
+		descriptions.exports[index].code_offset = code_offset
 	}
 
 	dynsym_count := has_dynsym ? (dynsym_sz / 24) : 0
@@ -875,12 +1014,9 @@ elf_shared_to_v9_module :: proc(arena: ^memory.Arena, elf: []u8, export_names: [
 	rebases := collections.array_slice(&rebases_arr)
 	sort.sort_slice(rebases, u64_less)
 
-	parts := module_file_writer.Module_Parts{
-		segments = seg_slice,
-		exports  = collections.array_slice(&exports_arr),
-		rebases  = rebases,
-		about    = "lexpkgs C package module.",
-	}
+	parts := descriptions
+	parts.segments = seg_slice
+	parts.rebases = rebases
 	needed, size_refusal := module_file_writer.file_size_needed(parts)
 	if size_refusal.refusal != .None {
 		return nil, "module_file_writer.file_size_needed refused the module"
@@ -1263,9 +1399,9 @@ module_build :: proc(plan: Module_Plan) -> (built: Built_Module) {
 	built.host_instruction_lines = collections.array_slice(&host_lines)
 
 	// Link shared ELF with RELRO + --gc-sections keeping manifest exports.
-	export_names := parse_manifest_export_names(&work_arena, plan.manifest_text)
-	if len(export_names) == 0 {
-		built.problem = "manifest has no exports"
+	descriptions, manifest_ok := manifest_parts(&work_arena, plan.manifest_text)
+	if !manifest_ok {
+		built.problem = "cannot read the module descriptions in the manifest"
 		return
 	}
 	linked_elf := concat(&work_arena, []string{work, "/linked.elf"})
@@ -1284,9 +1420,9 @@ module_build :: proc(plan: Module_Plan) -> (built: Built_Module) {
 	_ = collections.array_append(&sh_args, "separate-loadable-segments")
 	_ = collections.array_append(&sh_args, "--build-id=none")
 	_ = collections.array_append(&sh_args, "--gc-sections")
-	for exp_name in export_names {
+	for item in descriptions.exports {
 		_ = collections.array_append(&sh_args, "-u")
-		_ = collections.array_append(&sh_args, exp_name)
+		_ = collections.array_append(&sh_args, item.name)
 	}
 	_ = collections.array_append(&sh_args, "-o")
 	_ = collections.array_append(&sh_args, linked_elf)
@@ -1302,7 +1438,7 @@ module_build :: proc(plan: Module_Plan) -> (built: Built_Module) {
 		built.problem = "cannot read linked.elf"
 		return
 	}
-	mod_bytes, conv_problem := elf_shared_to_v9_module(&result_arena, elf_bytes, export_names)
+	mod_bytes, conv_problem := elf_shared_to_v9_module(&result_arena, elf_bytes, descriptions)
 	if len(conv_problem) > 0 {
 		built.problem = conv_problem
 		return
@@ -1352,6 +1488,34 @@ package_module :: proc(which: Package) -> ^Built_Module {
 		return nil
 	}
 	return &entry.built
+}
+
+emit_modules :: proc(arena: ^memory.Arena, directory: string) -> bool {
+	// Check the complete set before opening the first output file.
+	files: [int(max(Package)) + 1][]u8
+	for which in Package {
+		built := package_module(which)
+		if built == nil || len(built.problem) != 0 || len(built.undefined_symbols) != 0 ||
+		   len(built.host_instruction_lines) != 0 || len(built.headers_outside) != 0 ||
+		   module.validate(built.file) != .None {
+			print_err_line(concat(arena, []string{"Cannot emit an unchecked module: ", package_name(which)}))
+			return false
+		}
+		files[int(which)] = built.file
+	}
+	if !os.make_directory_all(directory) {
+		print_err_line(concat(arena, []string{"Cannot create module directory: ", directory}))
+		return false
+	}
+	for which in Package {
+		values := [2]format.Value{format.value(directory), format.value(package_name(which))}
+		path, ok := format.format_arena(arena, "{}/{}.module", values[:])
+		if !ok || !os.write_entire_file(path, files[int(which)]) {
+			print_err_line(concat(arena, []string{"Cannot write module: ", path}))
+			return false
+		}
+	}
+	return true
 }
 
 package_load :: proc(t: ^testing.T, which: Package) -> (loaded: Loaded_Module, ok: bool) {

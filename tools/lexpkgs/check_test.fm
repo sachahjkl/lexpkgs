@@ -96,7 +96,13 @@ test_command_parse :: proc(t: ^testing.T, arena: ^memory.Arena) {
 	testing.expect_value(t, ok_err, "")
 	testing.expect_value(t, opts.kind, chk.Command_Kind.Test)
 
-	a_pub := [4]string{"publish", "sqlite", "--cache", "127.0.0.1:5010"}
+	a_pub := [8]string{"publish", "sqlite", "--cache", "127.0.0.1:5010", "--system", "../kernel", "--signer-key", "/key"}
+	_, missing := chk.command_parse(arena, a_pub[:6])
+	testing.expect(t, len(missing) > 0, "publication requires a key")
+	a_pub[0] = "verify"
+	_, unwanted := chk.command_parse(arena, a_pub[:])
+	testing.expect(t, len(unwanted) > 0, "verification refuses a key")
+	a_pub[0] = "publish"
 	opts, ok_err = chk.command_parse(arena, a_pub[:])
 	testing.expect_value(t, ok_err, "")
 	testing.expect_value(t, opts.kind, chk.Command_Kind.Publish)

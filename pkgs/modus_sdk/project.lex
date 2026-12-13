@@ -1,21 +1,17 @@
 // modus_sdk: freestanding Formula SDK helper package for native modus applications.
 let
-  default_build = {
-    source = here(),
-    target = "modus_sdk",
-    heap = 2 MiB,
-  },
-  release_build = default_build with { heap = 4 MiB },
+  builder = module(blake3:adb4ae7adace60217041770aa936de871852606c0516740434939f7ff6f04e8a),
+  library = module(blake3:e4ea22affb4a5ffda599231098058a9d04f9022846a973ce1bf2dba8405bf467),
 in
 lexicon {
   about = "Provides freestanding capability checks, linear arenas, and program-tree path validation.",
   license = "MIT",
   source = here(),
   outputs = {
-    default = described(recipe(modus.catalog.modules.host, release_build), { about = "Builds the modus_sdk helper module." }),
+    default = described(recipe(builder, { library = library }), { about = "Builds the modus_sdk helper module." }),
   },
   development = {
-    modules = [modus.catalog.modules.host],
+    modules = [builder],
     stores = [store("modus_sdk", .Read)],
   },
 }

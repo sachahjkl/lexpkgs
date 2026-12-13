@@ -27,19 +27,19 @@ Every package in `pkgs/` exposes an explicit buffer-in, buffer-out or store-VFS 
 ### Content-addressed Lex recipes and pins
 
 - The recipe of each C package (`pkgs/<name>/<name>.recipe`) pins the upstream archive, its version, its SHA-256 hash and its license. `pins.lex` at the repository root and in each package holds the pins of the declaration inputs in the format of modus: `{}`, because no project of lexpkgs has a declaration input.
-- `project.lex` uses `lexicon { about = ..., license = ..., source = here(), outputs = { ... = described(recipe(modus.catalog.modules.host, ...), { about = ... }) } }` with checked size units (`MiB`, `KiB`) and `recipe(...)` declarations so changing any source or compiler byte changes the recipe hash. `lexpkgs check` formats and lints each file with `lex`, evaluates it with the declaration evaluator of the pinned modus, and loads it with its pins as the projects service of modus does.
+- Each release recipe names a library builder and an input module by BLAKE3. The compiler runs before the recipe. A changed module or builder requires an explicit pin update. A compiler change that reproduces every byte needs no new pin.
 - A Formula package ships `module.txt` (its module name, imports and `library` flag) for `modustool module-build`. A C package ships its recipe and its manifest instead: the recipe says how to build it, and the manifest describes its exports.
 
-### Program trees and QUIC publication
+### Program trees and signed publication
 
 - Complex applications compose `lexpkgs` modules into canonical `MODTREE2` program trees (`module` entry binary, `modules/` helper `.module` entries, and `assets/` read-only data) without introducing any custom archive container.
-- Publication targets `cache.modus.systems:5010` over QUIC (ALPN `modus-object-cache`). Objects upload bottom-up (leaf blobs before `MODTREE2` tree nodes) followed by Ed25519-signed `Realisation_Record` entries.
+- The guest reads the pinned module from a read-only store, validates its callable exports and writes a tree with one entry named module. The publisher checks the entire batch before upload. The cache client signs each recipe and output tree with Ed25519 over the framed TCP protocol. A separate read verifies the signature and all bytes.
 
 ## Refused alternatives
 
 - **POSIX compatibility shim (`libc` / `musl` emulation).** Refused. Emulating ambient file descriptors, global `errno`, signals, and POSIX threads reintroduces ambient authority and hidden state machines.
 - **Per-package custom archive format.** Refused. Canonical `MODTREE2` trees and BLAKE3 content addressing already express multi-module closures and deduplicate shared objects across packages.
-- **Unpinned floating Git branches.** Refused. Every upstream input carries a pinned version and content digest in `pins.lex` so `verify` builds reproduce byte for byte.
+- **Unpinned floating Git branches.** Each C recipe fixes the archive digest. Each Lex declaration fixes the module and builder digests.
 
 ## Subtle points
 

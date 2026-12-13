@@ -24,6 +24,8 @@ Command_Kind :: enum u8 {
 	Publish = 2,
 	Test    = 3,
 	Search  = 4,
+	Build   = 5,
+	Verify  = 6,
 }
 
 // Strong domain types for CLI endpoints, package names, hashes, and line indices.
@@ -32,12 +34,13 @@ Package_Name   :: distinct string
 Source_Hash    :: distinct string
 Line_Number    :: distinct int
 
-DEFAULT_CACHE_ENDPOINT :: Cache_Endpoint("cache.modus.systems:5010")
 
 Command_Options :: struct {
 	kind:         Command_Kind,
 	package_name: Package_Name,
 	cache_target: Cache_Endpoint,
+	system_root: string,
+	signer_key: string,
 	test_names:   []string,
 	search_words: []string,
 }
@@ -191,7 +194,6 @@ next_line :: proc "contextless" (remaining: ^string) -> (line: string, ok: bool)
 // ============================================================================
 
 command_parse :: proc(arena: ^memory.Arena, args: []string) -> (options: Command_Options, problem: string) {
-	options.cache_target = DEFAULT_CACHE_ENDPOINT
 	if len(args) == 0 {
 		return {}, "missing command; use `list`, `search <words>`, `check`, `publish [package]`, or `test [name...]`"
 	}
@@ -220,16 +222,26 @@ command_parse :: proc(arena: ^memory.Arena, args: []string) -> (options: Command
 		options.kind = .Test
 		options.test_names = args[1:]
 		return options, ""
-	case "publish":
+	case "build", "publish", "verify":
 		options.kind = .Publish
+		if args[0] == "build" do options.kind = .Build
+		if args[0] == "verify" do options.kind = .Verify
 		index := 1
 		for index < len(args) {
 			arg := args[index]
-			if arg == "--cache" {
-				if index + 1 >= len(args) || len(args[index + 1]) == 0 {
-					return {}, "`--cache` requires a host:port argument"
+			if arg == "--cache" || arg == "--system" || arg == "--signer-key" {
+				if index + 1 >= len(args) || len(args[index + 1]) == 0 do return {}, "missing option value"
+				value := args[index + 1]
+				if arg == "--cache" {
+					if options.kind == .Build || len(string(options.cache_target)) > 0 do return {}, "unexpected cache endpoint"
+					options.cache_target = Cache_Endpoint(value)
+				} else if arg == "--system" {
+					if len(options.system_root) > 0 do return {}, "duplicate system directory"
+					options.system_root = value
+				} else {
+					if options.kind != .Publish || len(options.signer_key) > 0 do return {}, "unexpected signer key"
+					options.signer_key = value
 				}
-				options.cache_target = Cache_Endpoint(args[index + 1])
 				index += 2
 				continue
 			}
@@ -243,6 +255,9 @@ command_parse :: proc(arena: ^memory.Arena, args: []string) -> (options: Command
 			options.package_name = Package_Name(arg)
 			index += 1
 		}
+		if len(options.system_root) == 0 do return {}, "give the modus checkout with --system PATH"
+		if options.kind != .Build && len(string(options.cache_target)) == 0 do return {}, "give --cache IP:PORT"
+		if options.kind == .Publish && len(options.signer_key) == 0 do return {}, "give --signer-key PATH"
 		return options, ""
 	}
 	v := [1]format.Value{format.value(args[0])}

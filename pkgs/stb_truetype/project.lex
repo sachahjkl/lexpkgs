@@ -1,21 +1,17 @@
 // stb_truetype: zero-POSIX memory-buffer font metrics and glyph rasterizer.
 let
-  default_build = {
-    source = here(),
-    target = "stb_truetype",
-    heap = 4 MiB,
-  },
-  release_build = default_build with { heap = 8 MiB },
+  builder = module(blake3:adb4ae7adace60217041770aa936de871852606c0516740434939f7ff6f04e8a),
+  library = module(blake3:d90ed3d32db3c2d343d0b5a2b3ffa5f5be71d961b20713e96555481b11accf29),
 in
 lexicon {
   about = "Reads TrueType font metrics and rasterizes glyph alpha bitmaps.",
   license = "MIT OR Unlicense",
   source = here(),
   outputs = {
-    default = described(recipe(modus.catalog.modules.host, release_build), { about = "Builds the stb_truetype rasterizer module." }),
+    default = described(recipe(builder, { library = library }), { about = "Builds the stb_truetype rasterizer module." }),
   },
   development = {
-    modules = [modus.catalog.modules.host],
+    modules = [builder],
     stores = [store("stb_truetype", .Read)],
   },
 }

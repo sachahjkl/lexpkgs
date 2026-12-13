@@ -1,0 +1,79 @@
+#module modus_sdk
+
+#import "modus:contract/call_outcome"
+#import "modus:contract/enum_word"
+#import "modus:contract/errors"
+#import "modus:system"
+
+@(export, link_name = "capability_require")
+capability_require_export :: proc "c" (held, required: i64, error: ^errors.Error_Record) -> (outcome: call_outcome.Call_Outcome, value: i64) {
+	known := i64(transmute(u32)Capability_Rights{.Read, .Write, .Execute, .Give})
+	if held &~ known != 0 {
+		return call_outcome.fail(error, .Argument_Refused, .Bad_Flags, .None, 1, held, known)
+	}
+	if required &~ known != 0 {
+		return call_outcome.fail(error, .Argument_Refused, .Bad_Flags, .None, 2, required, known)
+	}
+	if capability_require(transmute(Capability_Rights)u32(held), transmute(Capability_Rights)u32(required)) != .Ok {
+		return call_outcome.fail(error, .Grant_Or_Right_Missing, .No_Grant, .Grants, 1, held, required)
+	}
+	return .Succeeded, 0
+}
+
+@(export, link_name = "program_tree_entry_validate")
+program_tree_entry_validate_export :: proc "c" (entry_name: ^string, error: ^errors.Error_Record) -> (outcome: call_outcome.Call_Outcome, value: i64) {
+	status := program_tree_entry_validate(entry_name^)
+	if status == .Empty_Input {
+		return call_outcome.fail(error, .Argument_Refused, .Empty, .Bytes, 1)
+	}
+	if status == .Asset_Name_Too_Long {
+		return call_outcome.fail(error, .Argument_Refused, .Too_Long, .Bytes, 1, i64(len(entry_name^)), PROGRAM_TREE_ENTRY_NAME_LIMIT)
+	}
+	if status != .Ok {
+		return call_outcome.fail(error, .Argument_Refused, .Bad_Value, .Bytes, 1)
+	}
+	return .Succeeded, 0
+}
+
+// Every program tree starts with its entry module.
+@(export, link_name = "program_tree_entry_section")
+program_tree_entry_section :: proc "c" () -> Program_Tree_Section {
+	return .Entry_Module
+}
+
+@(export, link_name = "program_tree_section_prefix", enum_getters = "section = program_tree_entry_section")
+program_tree_section_prefix_export :: proc "c" (section: Program_Tree_Section, result: ^[]u8, error: ^errors.Error_Record) -> (outcome: call_outcome.Call_Outcome, value: i64) {
+	member := enum_word.member_of_argument(section) or {
+		return call_outcome.fail(error, .Argument_Refused, .Bad_Value, .None, 1, i64(transmute(u8)section))
+	}
+	prefix := program_tree_section_prefix(member)
+	if len(result^) < len(prefix) {
+		return call_outcome.fail(error, .Argument_Refused, .Too_Small, .Bytes, 2, i64(len(result^)), i64(len(prefix)))
+	}
+	copy(result^, transmute([]u8)prefix)
+	return .Succeeded, i64(len(prefix))
+}
+
+// The caller keeps the next offset. No arena pointer survives the call.
+@(export, link_name = "linear_arena_allocate")
+linear_arena_allocate_export :: proc "c" (backing: ^system.Bytes_To_Change, offset, byte_count, alignment: i64, error: ^errors.Error_Record) -> (outcome: call_outcome.Call_Outcome, value: i64) {
+	if backing.count > backing.capacity || backing.count > 0 && backing.bytes == nil {
+		return call_outcome.fail(error, .Argument_Refused, .Bad_Value, .Bytes, 1)
+	}
+	if offset < 0 || offset > i64(backing.count) {
+		return call_outcome.fail(error, .Argument_Refused, .Bad_Value, .Bytes, 2, offset, i64(backing.count))
+	}
+	arena := linear_arena_make(backing.bytes[:int(backing.count)])
+	arena.offset = Byte_Count(offset)
+	_, status := linear_arena_allocate(&arena, Byte_Count(byte_count), Alignment(alignment))
+	if status == .Empty_Input {
+		return call_outcome.fail(error, .Argument_Refused, .Too_Small, .Bytes, 3, byte_count, 1)
+	}
+	if status == .Alignment_Refused {
+		return call_outcome.fail(error, .Argument_Refused, .Bad_Value, .Bytes, 4, alignment)
+	}
+	if status != .Ok {
+		return call_outcome.fail(error, .Argument_Refused, .Out_Of_Range, .Bytes, 3, byte_count, i64(linear_arena_remaining(&arena)))
+	}
+	return .Succeeded, i64(arena.offset)
+}
