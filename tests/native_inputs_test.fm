@@ -6,7 +6,7 @@ import "formula:os"
 import "formula:testing"
 import harness "harness.fm"
 
-native_encoder_headers :: proc(t: ^testing.T) {
+native_image_headers :: proc(t: ^testing.T) {
 	// Use the same memory budget as the native-inputs command.
 	arena, backing, ok := harness.make_arena(2 * 1024 * 1024)
 	if !harness.expect_msg(t, ok, "allocate the native input arena") do return
@@ -24,7 +24,7 @@ native_encoder_headers :: proc(t: ^testing.T) {
 	if !harness.expect_msg(t, os.remove_tree(dir), "remove the blocking file") do return
 	problem = harness.emit_native_inputs(&arena, dir)
 	if !harness.expect_msg(t, len(problem) == 0, problem) do return
-	for which in ([2]harness.Package{.Stb_Dxt, .Stb_Image_Write}) {
+	for which in harness.native_image_packages() {
 		source := harness.environment_folder(&arena, harness.package_source_variable(which))
 		suffix := harness.concat(&arena, []string{"/", harness.package_name(which), ".h"})
 		expected, source_ok := os.read_entire_file(&arena, harness.concat(&arena, []string{source, suffix}))

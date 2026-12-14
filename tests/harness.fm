@@ -552,8 +552,12 @@ c_render_modus_module_h :: proc(arena: ^memory.Arena) -> string {
 	return strings.builder_to_string(&b)
 }
 
+native_image_packages :: proc() -> [3]Package {
+	return [3]Package{.Stb_Dxt, .Stb_Image, .Stb_Image_Write}
+}
+
 emit_native_inputs :: proc(arena: ^memory.Arena, output_dir: string) -> string {
-	packages := [?]Package{.Stb_Dxt, .Stb_Image_Write}
+	packages := native_image_packages()
 	headers: [len(packages)][]u8
 	// Read every source before changing an existing output directory.
 	for which, index in packages {

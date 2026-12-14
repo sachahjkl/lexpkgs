@@ -83,7 +83,7 @@ main :: proc() -> int {
 		{"miniaudio_refuses_bad_arguments", tests.miniaudio_refuses_bad_arguments},
 		{"miniaudio_resamples_real_signals", tests.miniaudio_resamples_real_signals},
 		{"miniaudio_mixes_known_signals", tests.miniaudio_mixes_known_signals},
-		{"native_encoder_headers", tests.native_encoder_headers},
+		{"native_image_headers", tests.native_image_headers},
 		{"stb_dxt_blocks", tests.stb_dxt_blocks},
 		{"stb_image_builds_freestanding", tests.stb_image_builds_freestanding},
 		{"stb_image_refuses_bad_arguments", tests.stb_image_refuses_bad_arguments},

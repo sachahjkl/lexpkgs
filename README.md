@@ -54,9 +54,9 @@ lexpkgs verify --system ../kernel --cache 141.94.218.228:5010
 ```
 
 From the checkout, run `nix develop -c lexpkgs native-inputs DIR`.
-The command creates DIR and writes four modus contract headers, `stb_dxt.h` and `stb_image_write.h`.
-The development shell sets `STB_DXT_SOURCE` and `STB_IMAGE_WRITE_SOURCE` from the respective package recipes.
-If either header is missing or empty, the command leaves DIR unchanged.
+The command creates DIR and writes four modus contract headers, `stb_dxt.h`, `stb_image.h` and `stb_image_write.h`.
+The development shell sets `STB_DXT_SOURCE`, `STB_IMAGE_SOURCE` and `STB_IMAGE_WRITE_SOURCE` from the respective package recipes.
+If any source header is missing or empty, the command leaves DIR unchanged.
 The native builder takes the adapters and glue from its pinned lexpkgs tree.
 This command runs no C compiler.
 
