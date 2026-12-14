@@ -1,0 +1,57 @@
+--- a/miniaudio.h
++++ b/miniaudio.h
+@@ -14862,6 +14862,46 @@
+     #define ma_atomic_memory_order_release  4
+     #define ma_atomic_memory_order_acq_rel  5
+     #define ma_atomic_memory_order_seq_cst  6
++    #if defined(__chibicc__)
++        /* chibicc accepts only basic assembly. A full x64 fence covers weaker orders. */
++        static MA_INLINE void ma_chibicc_fence(void)
++        {
++            __asm__ __volatile__("mfence");
++        }
++        #define ma_atomic_compiler_fence() ma_chibicc_fence()
++        #define ma_atomic_thread_fence(order) ((void)(order), ma_chibicc_fence())
++        /* A failed comparison supplies the next value for the retry. */
++        #define MA_CHIBICC_FETCH(type, bits, name, op) \
++            static MA_INLINE type ma_atomic_fetch_##name##_explicit_##bits(volatile type* dst, type src, ma_atomic_memory_order order) \
++            { \
++                type previous = 0; \
++                (void)order; \
++                while (!__builtin_compare_and_swap(dst, &previous, (type)(previous op src))) {} \
++                return previous; \
++            }
++        #define MA_CHIBICC_ATOMICS(type, bits) \
++            static MA_INLINE type ma_atomic_compare_and_swap_##bits(volatile type* dst, type expected, type desired) \
++            { \
++                __builtin_compare_and_swap(dst, &expected, desired); \
++                return expected; \
++            } \
++            static MA_INLINE type ma_atomic_exchange_explicit_##bits(volatile type* dst, type src, ma_atomic_memory_order order) \
++            { \
++                (void)order; \
++                return __builtin_atomic_exchange(dst, src); \
++            } \
++            MA_CHIBICC_FETCH(type, bits, add, +) \
++            MA_CHIBICC_FETCH(type, bits, sub, -) \
++            MA_CHIBICC_FETCH(type, bits, and, &) \
++            MA_CHIBICC_FETCH(type, bits, or, |) \
++            MA_CHIBICC_FETCH(type, bits, xor, ^)
++        MA_CHIBICC_ATOMICS(ma_uint8, 8)
++        MA_CHIBICC_ATOMICS(ma_uint16, 16)
++        MA_CHIBICC_ATOMICS(ma_uint32, 32)
++        MA_CHIBICC_ATOMICS(ma_uint64, 64)
++        #undef MA_CHIBICC_ATOMICS
++        #undef MA_CHIBICC_FETCH
++    #else
+     #define ma_atomic_compiler_fence() __asm__ __volatile__("":::"memory")
+     #if defined(__GNUC__)
+         #define ma_atomic_thread_fence(order) __sync_synchronize(), (void)order
+@@ -15332,6 +15372,7 @@
+             return oldValue;
+         }
+     #endif
++    #endif
+     #define ma_atomic_signal_fence(order)                           ma_atomic_thread_fence(order)
+     static MA_INLINE ma_uint8 ma_atomic_load_explicit_8(volatile const ma_uint8* ptr, ma_atomic_memory_order order)
+     {

@@ -556,24 +556,102 @@ native_image_packages :: proc() -> [3]Package {
 	return [3]Package{.Stb_Dxt, .Stb_Image, .Stb_Image_Write}
 }
 
+native_path_less :: proc(left, right: string) -> bool {
+	return left < right
+}
+
+native_paths :: proc(arena: ^memory.Arena, which: Package, source: string) -> (paths: []string, problem: string) {
+	name := package_name(which)
+	files := collections.array_make(arena, string)
+	switch which {
+	case .Stb_Image, .Stb_Image_Write, .Stb_Dxt, .Stb_Truetype, .Miniaudio:
+		_ = collections.array_append(&files, concat(arena, []string{name, ".h"}))
+		return collections.array_slice(&files), ""
+	case .Stb_Vorbis:
+		// The decoder is a single C unit in a shared archive.
+	case .Sqlite:
+		_ = collections.array_append(&files, "sqlite3.h")
+	case .Lua, .Zstd:
+		directories := []string{""}
+		if which == .Zstd do directories = []string{"", "common/", "compress/", "decompress/"}
+		for prefix in directories {
+			folder := concat(arena, []string{source, "/", prefix})
+			entries, ok := os.list_directory(arena, folder)
+			if !ok do return nil, concat(arena, []string{"cannot list ", folder})
+			for entry in entries {
+				if entry.is_directory || !strings.has_suffix(entry.name, ".h") do continue
+				_ = collections.array_append(&files, concat(arena, []string{prefix, entry.name}))
+			}
+		}
+	}
+
+	recipe := concat(arena, []string{repository_folder(arena), "/pkgs/", name, "/", name, ".recipe"})
+	body, ok := os.read_entire_file(arena, recipe)
+	if !ok do return nil, concat(arena, []string{"cannot read ", recipe})
+	lines, _ := strings.split_byte(arena, string(body), '\n')
+	for line in lines {
+		trimmed := strings.trim_space(line)
+		if !strings.has_prefix(trimmed, "compile: ") do continue
+		unit := strings.trim_space(trimmed[len("compile: "):])
+		if !strings.has_suffix(unit, ".c") || strings.has_prefix(unit, "/") || strings.index_string(unit, "../") >= 0 {
+			return nil, concat(arena, []string{"expected a relative C source path in ", recipe})
+		}
+		_ = collections.array_append(&files, unit)
+	}
+	paths = collections.array_slice(&files)
+	sort.sort_slice(paths, native_path_less)
+	return paths, ""
+}
+
 emit_native_inputs :: proc(arena: ^memory.Arena, output_dir: string) -> string {
-	packages := native_image_packages()
-	headers: [len(packages)][]u8
-	// Read every source before changing an existing output directory.
-	for which, index in packages {
+	Input :: struct {
+		path: string,
+		source: string,
+		body: []u8,
+	}
+	total := 0
+	inputs := collections.array_make(arena, Input)
+	for which in Package {
 		variable := package_source_variable(which)
 		source := environment_folder(arena, variable)
 		if len(source) == 0 do return concat(arena, []string{"the environment names no ", variable, "; run `nix develop` first"})
 		name := package_name(which)
-		header, ok := os.read_entire_file(arena, concat(arena, []string{source, "/", name, ".h"}))
-		if !ok || len(header) == 0 do return concat(arena, []string{"cannot read ", name, ".h from ", variable})
-		headers[index] = header
+		paths, problem := native_paths(arena, which, source)
+		if len(problem) > 0 do return problem
+		flat := false
+		for image in native_image_packages() do if which == image do flat = true
+		root := output_dir
+		if !flat do root = concat(arena, []string{output_dir, "/", name})
+		list := strings.builder_make(arena)
+		for path in paths {
+			file := concat(arena, []string{source, "/", path})
+			size, ok := os.file_size(file)
+			if !ok || size <= 0 || size > 0x7fffffffffffffff - i64(total) do return concat(arena, []string{"cannot size ", file})
+			total += int(size)
+			dest := concat(arena, []string{root, "/", path})
+			if !collections.array_append(&inputs, Input{dest, file, nil}) do return "cannot store native input"
+			if !flat do sb_line(&list, path)
+		}
+		if !flat {
+			index := concat(arena, []string{root, ".files"})
+			if !collections.array_append(&inputs, Input{index, "", transmute([]u8)strings.builder_to_string(&list)}) do return "cannot store native file list"
+		}
+	}
+	storage, backing, allocated := make_arena(total)
+	if !allocated do return "cannot allocate native input storage"
+	defer free_arena(backing)
+	for &input in collections.array_slice(&inputs) {
+		if len(input.source) == 0 do continue
+		body, ok := os.read_entire_file(&storage, input.source)
+		if !ok || len(body) == 0 do return concat(arena, []string{"cannot read ", input.source})
+		input.body = body
 	}
 	if problem := generate_contract_headers(arena, output_dir); len(problem) > 0 do return problem
-	for which, index in packages {
-		name := package_name(which)
-		if !os.write_entire_file(concat(arena, []string{output_dir, "/", name, ".h"}), headers[index]) {
-			return concat(arena, []string{"cannot write ", name, ".h in the output directory"})
+	for input in collections.array_slice(&inputs) {
+		end := len(input.path)
+		for end > 0 && input.path[end - 1] != '/' do end -= 1
+		if !os.make_directory_all(input.path[:end]) || !os.write_entire_file(input.path, input.body) {
+			return concat(arena, []string{"cannot write ", input.path})
 		}
 	}
 	return ""

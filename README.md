@@ -54,9 +54,12 @@ lexpkgs verify --system ../kernel --cache 141.94.218.228:5010
 ```
 
 From the checkout, run `nix develop -c lexpkgs native-inputs DIR`.
-The command creates DIR and writes four modus contract headers, `stb_dxt.h`, `stb_image.h` and `stb_image_write.h`.
-The development shell sets `STB_DXT_SOURCE`, `STB_IMAGE_SOURCE` and `STB_IMAGE_WRITE_SOURCE` from the respective package recipes.
-If any source header is missing or empty, the command leaves DIR unchanged.
+The command writes four modus contract headers, `stb_dxt.h`, `stb_image.h` and `stb_image_write.h` directly in DIR.
+It also creates `DIR/NAME/` for `stb_truetype`, `stb_vorbis`, `miniaudio`, `zstd`, `lua` and `sqlite`.
+Each directory contains upstream headers and only the C files that the recipe compiles.
+Nix verifies the archives and applies the recipe patches first.
+Each `DIR/NAME.files` lists paths relative to `DIR/NAME/` in byte order, one path per line, without hashes.
+Use a fresh DIR. If the command cannot read an input, it leaves DIR unchanged.
 The native builder takes the adapters and glue from its pinned lexpkgs tree.
 This command runs no C compiler.
 

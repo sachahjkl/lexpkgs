@@ -3,7 +3,7 @@
 //
 // Commands:
 //   list                List all catalog packages in sorted order.
-//   native-inputs DIR   Write the contract headers and pinned image codec headers.
+//   native-inputs DIR   Write contract headers and pinned upstream sources.
 //   search <words>      Search the outputs of project.lex with modustool.
 //   check               Validate package manifests, Lex files, zero-POSIX rules,
 //                       CHANGELOG.md, changelog.d/, ROADMAP.md, and src/md/.

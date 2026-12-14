@@ -12,6 +12,7 @@ unpack: tar.gz
 root: miniaudio-4a5b74bef029b3592c54b6048650ee5f972c1a48
 runtime: thin_libc
 patch: patches/0001-include-no-posix-header-on-modus.patch
+patch: patches/0002-chibicc-atomics.patch
 adapter: miniaudio_entry.c
 manifest: miniaudio.manifest
 test: refuse an empty input, a count of bytes that is not whole frames, channels and rates out of range, a gain out of range, an output too small, an arena too small, and a mix of two different frame counts, with the error record
