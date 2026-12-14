@@ -56,7 +56,7 @@ main :: proc() -> int {
 		}
 	}
 
-	entries := [?]Test_Entry{
+	entries := [34]Test_Entry{
 		{"modus_sdk_arena_and_capability_checks", tests.modus_sdk_arena_and_capability_checks},
 		{"lex_declarations_evaluate", tests.lex_declarations_evaluate},
 		{"lex_declarations_refuse_wrong_files", tests.lex_declarations_refuse_wrong_files},
