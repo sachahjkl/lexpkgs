@@ -1,14 +1,15 @@
 // stb_truetype: zero-POSIX memory-buffer font metrics and glyph rasterizer.
 let
-  builder = module(blake3:adb4ae7adace60217041770aa936de871852606c0516740434939f7ff6f04e8a),
-  library = module(blake3:d90ed3d32db3c2d343d0b5a2b3ffa5f5be71d961b20713e96555481b11accf29),
+  builder = module(blake3:df8721ad6a8f045399b2c964bebd7e156940d5965aebc3a923ce44c9a6b8dc8b),
+  compiler = module(blake3:0b78d7667d93284aea9fbd9951daab0192e56083718a7e0de666993a314b863a),
+  sources = module(blake3:a62e6cf1e912b00c37ea97ad3752a7d2d4578b8aced78ad63f2f98092099efae),
 in
 lexicon {
   about = "Reads TrueType font metrics and rasterizes glyph alpha bitmaps.",
   license = "MIT OR Unlicense",
   source = here(),
   outputs = {
-    default = described(recipe(builder, { library = library }), { about = "Builds the stb_truetype rasterizer module." }),
+    default = described(recipe(builder, { compiler = compiler, sources = sources }), { about = "Builds the stb_truetype rasterizer module." }),
   },
   development = {
     modules = [builder],

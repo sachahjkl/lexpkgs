@@ -1595,34 +1595,6 @@ package_module :: proc(which: Package) -> ^Built_Module {
 	return &entry.built
 }
 
-emit_modules :: proc(arena: ^memory.Arena, directory: string) -> bool {
-	// Check the complete set before opening the first output file.
-	files: [int(max(Package)) + 1][]u8
-	for which in Package {
-		built := package_module(which)
-		if built == nil || len(built.problem) != 0 || len(built.undefined_symbols) != 0 ||
-		   len(built.host_instruction_lines) != 0 || len(built.headers_outside) != 0 ||
-		   module.validate(built.file) != .None {
-			print_err_line(concat(arena, []string{"Cannot emit an unchecked module: ", package_name(which)}))
-			return false
-		}
-		files[int(which)] = built.file
-	}
-	if !os.make_directory_all(directory) {
-		print_err_line(concat(arena, []string{"Cannot create module directory: ", directory}))
-		return false
-	}
-	for which in Package {
-		values := [2]format.Value{format.value(directory), format.value(package_name(which))}
-		path, ok := format.format_arena(arena, "{}/{}.module", values[:])
-		if !ok || !os.write_entire_file(path, files[int(which)]) {
-			print_err_line(concat(arena, []string{"Cannot write module: ", path}))
-			return false
-		}
-	}
-	return true
-}
-
 package_load :: proc(t: ^testing.T, which: Package) -> (loaded: Loaded_Module, ok: bool) {
 	built := package_module(which)
 	if !expect_msg(t, built != nil, "environment names no source for package: enter nix develop") {

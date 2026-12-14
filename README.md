@@ -64,10 +64,11 @@ The native builder takes the adapters and glue from its pinned lexpkgs tree.
 This command runs no C compiler.
 
 Use a modus checkout that provides `modustool cache-libraries`.
-`build` runs the C tests, compiles the callable SDK and checks the pinned
-modules in modus. The guest packages each library in an isolated builder.
-The files in `build/libraries` supply the local reference for `verify`.
-Verification uses the public key in the modus checkout.
+`build` prepares the pinned sources and compiles the callable SDK.
+Each C recipe runs its compiler in an isolated builder inside modus.
+The guest tests the exports and checks a second build from the cache.
+The SDK recipe packages the callable module.
+`verify` needs the current catalog and the public key in the modus checkout.
 
 To publish, give the absolute path to the cache signing key:
 
@@ -77,7 +78,7 @@ lexpkgs publish --system ../kernel --cache 141.94.218.228:5010 --signer-key /pat
 
 Add one package name after the command to select its output.
 Publication repeats the build before signing. The cache uses TCP.
-Each signature binds the packaging recipe to its output tree.
+Each signature binds the recipe to its output tree. A C recipe identifies the builder, compiler and complete sources by BLAKE3.
 
 To build the tool directly with Formula:
 

@@ -39,7 +39,6 @@ main :: proc() -> int {
 		return 1
 	}
 	filters: []string
-	module_directory := ""
 	if len(args) > 1 {
 		filters = args[1:]
 		if filters[0] == "--native-inputs" {
@@ -54,16 +53,6 @@ main :: proc() -> int {
 				return 1
 			}
 			return 0
-		}
-		for arg in filters {
-			if arg != "--emit-modules" do continue
-			if len(filters) != 2 || filters[0] != "--emit-modules" || len(filters[1]) == 0 || filters[1] == "--emit-modules" {
-				_ = os.write_standard_error("lexpkgs_test_runner: use --emit-modules DIR without test filters\n")
-				return 1
-			}
-			module_directory = filters[1]
-			filters = nil
-			break
 		}
 	}
 
@@ -153,6 +142,5 @@ main :: proc() -> int {
 		_ = os.write_standard_output(summary)
 	}
 	if failed_tests != 0 do return 1
-	if len(module_directory) > 0 && !harness.emit_modules(&arena, module_directory) do return 1
 	return 0
 }

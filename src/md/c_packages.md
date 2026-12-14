@@ -4,6 +4,12 @@ A C package of `lexpkgs` turns one C library of others into one modus module: th
 
 ## Purpose
 
+A C recipe binds three independent digests: the isolated builder, its compiler
+and the complete ordered source object. The object includes the manifest,
+adapter, upstream files, runtime and configuration. This lets a client verify
+the build identity without trusting a module supplied by the publisher.
+Only the Formula SDK uses a packaging recipe.
+
 The texture encoder accepts one 4 by 4 block. Its one or two channels select BC4 or BC5. The block format fixes all sizes. A local output block keeps an overlapping input intact until compression ends. The caller can append a block without an allocator.
 
 - A process of modus loads a library of others as its own module, and calls it through typed exports.

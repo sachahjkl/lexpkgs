@@ -189,7 +189,8 @@ lex_declarations_refuse_wrong_files :: proc(t: ^testing.T) {
 		project: string,
 		pins:    string,
 	}
-	cases := [6]Case{
+	cases := [7]Case{
+		{"missing compiler binding", "lexicon { about = \"Demo.\", license = \"MIT\", source = here(), outputs = { default = described(recipe(modus.catalog.modules.c_builder, { compiler = compiler, sources = modus.catalog.modules.host }), { about = \"Demo.\" }) } }", "{}"},
 		{"with adds a field", "let base = { source = here() } in lexicon { about = \"Demo.\", license = \"MIT\", source = here(), outputs = { default = described(recipe(modus.catalog.modules.host, base with { target = \"demo\" }), { about = \"Demo.\" }) } }", "{}"},
 		{"a store right in lower case", "lexicon { about = \"Demo.\", license = \"MIT\", source = here(), outputs = { default = described(recipe(modus.catalog.modules.host, { source = here() }), { about = \"Demo.\" }) }, development = { modules = [modus.catalog.modules.host], stores = [store(\"demo\", .read)] } }", "{}"},
 		{"a pins file that is not pins", good, "{ license = \"MIT\" }"},
@@ -201,6 +202,16 @@ lex_declarations_refuse_wrong_files :: proc(t: ^testing.T) {
 		problem := lex_project_problem(&arena, item.project, item.pins, "demo", catalog, default_out[:])
 		_ = harness.expect_msg(t, len(problem) > 0, harness.concat(&arena, []string{item.why, " must be refused"}))
 	}
+
+	// The catalog mixes a packaged SDK with C recipes that capture the compiler.
+	mixed :: "let builder = modus.catalog.modules.host, package = (library) => recipe(builder, { library = module(library) }), " +
+	         "source_builder = modus.catalog.modules.c_builder, compiler = modus.catalog.modules.c_compiler, " +
+	         "compile = (sources) => recipe(source_builder, { compiler = compiler, sources = module(sources) }), " +
+	         "in lexicon { about = \"Demo.\", license = \"MIT\", source = here(), outputs = { " +
+	         "default = described(package(blake3:1111111111111111111111111111111111111111111111111111111111111111), { about = \"SDK.\" }), " +
+	         "lua = described(compile(blake3:2222222222222222222222222222222222222222222222222222222222222222), { about = \"Lua.\" }) } }"
+	mixed_problem := lex_project_problem(&arena, mixed, "{}", "demo", catalog, []string{"default", "lua"})
+	_ = harness.expect_msg(t, len(mixed_problem) == 0, mixed_problem)
 }
 
 // Fast unit check runnable inside `formula test tests/` (no filesystem dependency).

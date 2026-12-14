@@ -115,9 +115,21 @@ test_command_parse :: proc(t: ^testing.T, arena: ^memory.Arena) {
 	a_pub := [8]string{"publish", "sqlite", "--cache", "127.0.0.1:5010", "--system", "../kernel", "--signer-key", "/key"}
 	_, missing := chk.command_parse(arena, a_pub[:6])
 	testing.expect(t, len(missing) > 0, "publication requires a key")
+	a_pub[7] = "relative.key"
+	_, err = chk.command_parse(arena, a_pub[:])
+	testing.expect(t, len(err) > 0, "refuse a relative key before building")
+	a_pub[7] = "/key"
 	a_pub[0] = "verify"
 	_, unwanted := chk.command_parse(arena, a_pub[:])
 	testing.expect(t, len(unwanted) > 0, "verification refuses a key")
+	opts, ok_err = chk.command_parse(arena, a_pub[:6])
+	testing.expect(t, ok_err == "" && opts.kind == .Verify && opts.signer_key == "", "verify with the cache and no signing key")
+	_, err = chk.command_parse(arena, []string{"build", "--system", "../kernel", "--cache", "127.0.0.1:5010"})
+	testing.expect(t, len(err) > 0, "local builds refuse a cache endpoint")
+	_, err = chk.command_parse(arena, []string{"build", "--system", "../kernel", ""})
+	testing.expect(t, len(err) > 0, "an empty package name cannot select every package")
+	opts, ok_err = chk.command_parse(arena, []string{"build", "--system", "../kernel", "lua"})
+	testing.expect(t, ok_err == "" && opts.kind == .Build && opts.package_name == chk.Package_Name("lua"), "build one source package without cache credentials")
 	a_pub[0] = "publish"
 	opts, ok_err = chk.command_parse(arena, a_pub[:])
 	testing.expect_value(t, ok_err, "")

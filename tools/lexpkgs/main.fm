@@ -7,7 +7,7 @@
 //   search <words>      Search the outputs of project.lex with modustool.
 //   check               Validate package manifests, Lex files, zero-POSIX rules,
 //                       CHANGELOG.md, changelog.d/, ROADMAP.md, and src/md/.
-//   build, publish, verify    Package libraries or check a signed batch.
+//   build, publish, verify    Build libraries or check a signed batch.
 //   test [name...]      Build each C package into a module of modus and run the
 //                       tests of tests/ with real data, or only the named tests.
 module lexpkgs_tool
@@ -168,7 +168,7 @@ run_check :: proc(arena: ^memory.Arena, root: string) -> chk.Exit_Code {
 	return .Ok
 }
 
-run_publish :: proc(arena: ^memory.Arena, root: string, options: chk.Command_Options) -> chk.Exit_Code {
+run_libraries :: proc(arena: ^memory.Arena, root: string, options: chk.Command_Options) -> chk.Exit_Code {
 	packages, err := chk.discover_packages(arena, root)
 	if len(err) > 0 {
 		v := [1]format.Value{format.value(err)}
@@ -201,7 +201,7 @@ run_publish :: proc(arena: ^memory.Arena, root: string, options: chk.Command_Opt
 	if len(problems) > 0 {
 		for issue in problems {
 			v := [1]format.Value{format.value(issue)}
-			write_err_line(chk.fmt_text(arena, "lexpkgs: cannot publish: {}", v[:]))
+			write_err_line(chk.fmt_text(arena, "lexpkgs: cannot use the catalog: {}", v[:]))
 		}
 		return .Failure
 	}
@@ -209,12 +209,13 @@ run_publish :: proc(arena: ^memory.Arena, root: string, options: chk.Command_Opt
 	abs, resolved := resolve_root(arena, root)
 	if !resolved do return .Failure
 	folder := chk.join2(arena, abs, "build/libraries")
+	if !os.make_directory_all(folder) do return .Failure
 	action := "verify"
 	if options.kind != .Verify {
 		action = "build" if options.kind == .Build else "publish"
 		if !run_lex_check(arena, root) do return .Failure
-		modus, found := os.environment_get(arena, "MODUS_SOURCE")
-		if !found || !run_tests_binary(arena, root, modus, []string{"--emit-modules", folder}) do return .Failure
+		inputs := chk.Command_Options{kind = .Native_Inputs, output_directory = folder}
+		if run_harness(arena, root, inputs) != .Ok do return .Failure
 		sdk := chk.join2(arena, abs, "pkgs/modus_sdk")
 		stage := chk.join2(arena, abs, "build/sdk")
 		if !os.make_directory_all(stage) do return .Failure
@@ -238,10 +239,6 @@ run_publish :: proc(arena: ^memory.Arena, root: string, options: chk.Command_Opt
 		_ = collections.array_append(&command, chk.fmt_text(arena, "--endpoint={}", v[:]))
 	}
 	if options.kind == .Publish {
-		if !path.is_absolute(options.signer_key) {
-			write_err_line("lexpkgs: give an absolute path for --signer-key")
-			return .Usage
-		}
 		_ = collections.array_append(&command, "--signer-key")
 		_ = collections.array_append(&command, options.signer_key)
 	}
@@ -299,7 +296,7 @@ main :: proc() -> int {
 	case .Check:
 		code = run_check(&arena, ".")
 	case .Build, .Publish, .Verify:
-		code = run_publish(&arena, ".", options)
+		code = run_libraries(&arena, ".", options)
 	case .Test, .Native_Inputs:
 		code = run_harness(&arena, ".", options)
 	}

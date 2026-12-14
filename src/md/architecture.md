@@ -27,19 +27,19 @@ Every package in `pkgs/` exposes an explicit buffer-in, buffer-out or store-VFS 
 ### Content-addressed Lex recipes and pins
 
 - The recipe of each C package (`pkgs/<name>/<name>.recipe`) pins the upstream archive, its version, its SHA-256 hash and its license. `pins.lex` at the repository root and in each package holds the pins of the declaration inputs in the format of modus: `{}`, because no project of lexpkgs has a declaration input.
-- Each release recipe names a library builder and an input module by BLAKE3. The compiler runs before the recipe. A changed module or builder requires an explicit pin update. A compiler change that reproduces every byte needs no new pin.
+- Each C release recipe pins the isolated builder, compiler and complete source object. Changing any of these changes the recipe identity, even when the module stays identical.
 - A Formula package ships `module.txt` (its module name, imports and `library` flag) for `modustool module-build`. A C package ships its recipe and its manifest instead: the recipe says how to build it, and the manifest describes its exports.
 
 ### Program trees and signed publication
 
 - Complex applications compose `lexpkgs` modules into canonical `MODTREE2` program trees (`module` entry binary, `modules/` helper `.module` entries, and `assets/` read-only data) without introducing any custom archive container.
-- The guest reads the pinned module from a read-only store, validates its callable exports and writes a tree with one entry named module. The publisher checks the entire batch before upload. The cache client signs each recipe and output tree with Ed25519 over the framed TCP protocol. A separate read verifies the signature and all bytes.
+- The guest compiles each C library in isolation. Only the SDK starts from a pinned module. The publisher checks the recipe, input hashes, module and output tree before signing the batch. A separate reader verifies the signatures and all objects.
 
 ## Refused alternatives
 
 - **POSIX compatibility shim (`libc` / `musl` emulation).** Refused. Emulating ambient file descriptors, global `errno`, signals, and POSIX threads reintroduces ambient authority and hidden state machines.
 - **Per-package custom archive format.** Refused. Canonical `MODTREE2` trees and BLAKE3 content addressing already express multi-module closures and deduplicate shared objects across packages.
-- **Unpinned floating Git branches.** Each C recipe fixes the archive digest. Each Lex declaration fixes the module and builder digests.
+- **Unpinned floating Git branches.** Each C recipe fixes the archive digest. Each Lex declaration fixes the builder and input digests.
 
 ## Subtle points
 

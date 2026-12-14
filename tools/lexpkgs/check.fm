@@ -7,6 +7,7 @@ import "formula:collections"
 import "formula:format"
 import "formula:memory"
 import "formula:os"
+import "formula:path"
 import "formula:sort"
 import "formula:strings"
 
@@ -197,7 +198,7 @@ next_line :: proc "contextless" (remaining: ^string) -> (line: string, ok: bool)
 
 command_parse :: proc(arena: ^memory.Arena, args: []string) -> (options: Command_Options, problem: string) {
 	if len(args) == 0 {
-		return {}, "missing command; use `list`, `search <words>`, `check`, `native-inputs DIR`, `publish [package]`, or `test [name...]`"
+		return {}, "missing command; use list, search, check, native-inputs, build, publish, verify or test"
 	}
 	switch args[0] {
 	case "list":
@@ -261,8 +262,8 @@ command_parse :: proc(arena: ^memory.Arena, args: []string) -> (options: Command
 				v := [1]format.Value{format.value(arg)}
 				return {}, fmt_text(arena, "unknown option `{}`", v[:])
 			}
-			if len(string(options.package_name)) > 0 {
-				return {}, "too many arguments for `publish`; name at most one package"
+			if len(arg) == 0 || len(string(options.package_name)) > 0 {
+				return {}, "give one package name or omit it to select all packages"
 			}
 			options.package_name = Package_Name(arg)
 			index += 1
@@ -270,10 +271,11 @@ command_parse :: proc(arena: ^memory.Arena, args: []string) -> (options: Command
 		if len(options.system_root) == 0 do return {}, "give the modus checkout with --system PATH"
 		if options.kind != .Build && len(string(options.cache_target)) == 0 do return {}, "give --cache IP:PORT"
 		if options.kind == .Publish && len(options.signer_key) == 0 do return {}, "give --signer-key PATH"
+		if options.kind == .Publish && !path.is_absolute(options.signer_key) do return {}, "give an absolute path for --signer-key"
 		return options, ""
 	}
 	v := [1]format.Value{format.value(args[0])}
-	return {}, fmt_text(arena, "unknown command `{}`; use `list`, `search <words>`, `check`, `native-inputs DIR`, `publish [package]`, or `test [name...]`", v[:])
+	return {}, fmt_text(arena, "unknown command `{}`; use list, search, check, native-inputs, build, publish, verify or test", v[:])
 }
 
 // test_build_command returns the Formula build command that compiles the

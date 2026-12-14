@@ -1,14 +1,15 @@
 // sqlite: zero-POSIX SQLite 3.54.1 store-backed VFS module (SQLITE_OS_OTHER=1).
 let
-  builder = module(blake3:adb4ae7adace60217041770aa936de871852606c0516740434939f7ff6f04e8a),
-  library = module(blake3:db92a1ff52881af850e01f1b16fbe7ef3f1c98e32471b9116fd8e1a7d87f060d),
+  builder = module(blake3:df8721ad6a8f045399b2c964bebd7e156940d5965aebc3a923ce44c9a6b8dc8b),
+  compiler = module(blake3:0b78d7667d93284aea9fbd9951daab0192e56083718a7e0de666993a314b863a),
+  sources = module(blake3:238969df2460d496c526aac273e36ca20926887f70ffb60a95240a7a3dba97ef),
 in
 lexicon {
   about = "Provides a store-backed relational database engine with dirty-range tracking.",
   license = "blessing",
   source = here(),
   outputs = {
-    default = described(recipe(builder, { library = library }), { about = "Builds the SQLite module." }),
+    default = described(recipe(builder, { compiler = compiler, sources = sources }), { about = "Builds the SQLite module." }),
   },
   development = {
     modules = [builder],
