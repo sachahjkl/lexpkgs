@@ -26,6 +26,7 @@ Command_Kind :: enum u8 {
 	Search  = 4,
 	Build   = 5,
 	Verify  = 6,
+	Native_Inputs = 7,
 }
 
 // Strong domain types for CLI endpoints, package names, hashes, and line indices.
@@ -43,6 +44,7 @@ Command_Options :: struct {
 	signer_key: string,
 	test_names:   []string,
 	search_words: []string,
+	output_directory: string,
 }
 
 // Format property: changelog fragment subjects hold at most 48 bytes.
@@ -195,7 +197,7 @@ next_line :: proc "contextless" (remaining: ^string) -> (line: string, ok: bool)
 
 command_parse :: proc(arena: ^memory.Arena, args: []string) -> (options: Command_Options, problem: string) {
 	if len(args) == 0 {
-		return {}, "missing command; use `list`, `search <words>`, `check`, `publish [package]`, or `test [name...]`"
+		return {}, "missing command; use `list`, `search <words>`, `check`, `native-inputs DIR`, `publish [package]`, or `test [name...]`"
 	}
 	switch args[0] {
 	case "list":
@@ -218,7 +220,17 @@ command_parse :: proc(arena: ^memory.Arena, args: []string) -> (options: Command
 		options.kind = .Search
 		options.search_words = args[1:]
 		return options, ""
+	case "native-inputs":
+		if len(args) != 2 || len(args[1]) == 0 || args[1][0] == '-' {
+			return {}, "use `native-inputs DIR` with one output directory"
+		}
+		options.kind = .Native_Inputs
+		options.output_directory = args[1]
+		return options, ""
 	case "test":
+		for name in args[1:] {
+			if name == "--native-inputs" do return {}, "use `native-inputs DIR` without test filters"
+		}
 		options.kind = .Test
 		options.test_names = args[1:]
 		return options, ""
@@ -261,7 +273,7 @@ command_parse :: proc(arena: ^memory.Arena, args: []string) -> (options: Command
 		return options, ""
 	}
 	v := [1]format.Value{format.value(args[0])}
-	return {}, fmt_text(arena, "unknown command `{}`; use `list`, `search <words>`, `check`, `publish [package]`, or `test [name...]`", v[:])
+	return {}, fmt_text(arena, "unknown command `{}`; use `list`, `search <words>`, `check`, `native-inputs DIR`, `publish [package]`, or `test [name...]`", v[:])
 }
 
 // test_build_command returns the Formula build command that compiles the

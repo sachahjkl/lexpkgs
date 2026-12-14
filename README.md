@@ -47,10 +47,17 @@ Enter the Nix development shell and run the catalog tool:
 nix develop
 lexpkgs list
 lexpkgs check
+lexpkgs native-inputs build/native
 lexpkgs test
 lexpkgs build --system ../kernel
 lexpkgs verify --system ../kernel --cache 141.94.218.228:5010
 ```
+
+From the checkout, run `nix develop -c lexpkgs native-inputs DIR`.
+The command creates DIR and writes four modus contract headers and `stb_dxt.h`.
+The development shell sets `STB_DXT_SOURCE` from the package recipe.
+The native builder takes the adapter and glue from its pinned lexpkgs tree.
+This command runs no C compiler.
 
 Use a modus checkout that provides `modustool cache-libraries`.
 `build` runs the C tests, compiles the callable SDK and checks the pinned

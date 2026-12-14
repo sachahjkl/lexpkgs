@@ -51,6 +51,22 @@ test_command_parse :: proc(t: ^testing.T, arena: ^memory.Arena) {
 	_, err = chk.command_parse(arena, a_unknown[:])
 	testing.expect(t, len(err) > 0, "unknown command must be refused")
 
+	native := [3]string{"native-inputs", "", "extra"}
+	_, err = chk.command_parse(arena, native[:1])
+	testing.expect(t, len(err) > 0, "native inputs require a directory")
+	_, err = chk.command_parse(arena, native[:2])
+	testing.expect(t, len(err) > 0, "reject an empty directory name")
+	native[1] = "--help"
+	_, err = chk.command_parse(arena, native[:2])
+	testing.expect(t, len(err) > 0, "reject an option as a directory")
+	native[1] = "native headers"
+	_, err = chk.command_parse(arena, native[:])
+	testing.expect(t, len(err) > 0, "reject an extra directory")
+	_, err = chk.command_parse(arena, []string{"test", "--native-inputs", "out"})
+	testing.expect(t, len(err) > 0, "test filters cannot write native inputs")
+	inputs, input_problem := chk.command_parse(arena, native[:2])
+	testing.expect(t, input_problem == "" && inputs.kind == .Native_Inputs && inputs.output_directory == native[1], "keep the output directory")
+
 	a_search := [3]string{"search", "SQL", "database"}
 	_, err = chk.command_parse(arena, a_search[:1])
 	testing.expect(t, len(err) > 0, "search requires a word")

@@ -42,6 +42,19 @@ main :: proc() -> int {
 	module_directory := ""
 	if len(args) > 1 {
 		filters = args[1:]
+		if filters[0] == "--native-inputs" {
+			if len(filters) != 2 || len(filters[1]) == 0 {
+				_ = os.write_standard_error("lexpkgs_test_runner: use --native-inputs DIR\n")
+				return 1
+			}
+			if problem := harness.emit_native_inputs(&arena, filters[1]); len(problem) > 0 {
+				_ = os.write_standard_error("lexpkgs: native-inputs: ")
+				_ = os.write_standard_error(problem)
+				_ = os.write_standard_error("\n")
+				return 1
+			}
+			return 0
+		}
 		for arg in filters {
 			if arg != "--emit-modules" do continue
 			if len(filters) != 2 || filters[0] != "--emit-modules" || len(filters[1]) == 0 || filters[1] == "--emit-modules" {

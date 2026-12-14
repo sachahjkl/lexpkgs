@@ -90,6 +90,7 @@ export zstd_decompress
 ## The build and the test
 
 - **The flake** takes modus and Formula as inputs. It reads each recipe, fetches the archive at its hash, applies the patches, and gives the root of the source to the shells and to the checks as `<NAME>_SOURCE`. It gives `MODUS_SOURCE`, the pinned modus tree: the thin libc comes from `src/outside/c_programs/thin_libc` of that tree, and the Formula contract and Lex packages come from `src/library/` of that tree.
+- **Native build inputs.** The native builder needs the same contract headers as the module tests. The Formula runner generates them before any C compilation. It copies only `stb_dxt.h` from the source that Nix selects from the recipe. The builder takes the adapter and glue from its pinned lexpkgs tree. This keeps host objects out of the native build.
 - **The build of a module** follows the C build of modus: `clang` with the flags of the recipe, `ld.lld -r` into one relocatable object, then the ELF64-to-Modus converter with the manifest. The build refuses an undefined symbol, an instruction that reaches the host (`syscall`, `cpuid`, `rdtsc`, `in`, `out` and their kin), and a header outside the package, the source and the thin libc.
 - **The test** loads each module with the module reader of modus (`modus:contract/module`: `validate`, `copy_segments`, `rebase`, `export_address`) and calls its exports with their typed signatures. It tests the edges and the refusals first: empty input, cut input, output too small, arena too small, a dimension past the limit. Then it runs real data:
 

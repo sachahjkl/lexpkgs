@@ -3,6 +3,7 @@
 //
 // Commands:
 //   list                List all catalog packages in sorted order.
+//   native-inputs DIR   Write the contract headers and the pinned stb_dxt.h.
 //   search <words>      Search the outputs of project.lex with modustool.
 //   check               Validate package manifests, Lex files, zero-POSIX rules,
 //                       CHANGELOG.md, changelog.d/, ROADMAP.md, and src/md/.
@@ -247,12 +248,15 @@ run_publish :: proc(arena: ^memory.Arena, root: string, options: chk.Command_Opt
 	return .Ok if run_command(arena, collections.array_slice(&command)) else .Failure
 }
 
-run_test :: proc(arena: ^memory.Arena, root: string, options: chk.Command_Options) -> chk.Exit_Code {
+run_harness :: proc(arena: ^memory.Arena, root: string, options: chk.Command_Options) -> chk.Exit_Code {
 	modus_raw, has_modus := os.environment_get(arena, "MODUS_SOURCE")
 	modus := chk.trim_right_slash(modus_raw)
 	if !has_modus || len(modus) == 0 {
-		write_err_line("lexpkgs: test: the environment names no MODUS_SOURCE; run `nix develop` first")
+		write_err_line("lexpkgs: the environment names no MODUS_SOURCE; run `nix develop` first")
 		return .Usage
+	}
+	if options.kind == .Native_Inputs {
+		return .Ok if run_tests_binary(arena, root, modus, []string{"--native-inputs", options.output_directory}) else .Failure
 	}
 	return .Ok if run_tests_binary(arena, root, modus, options.test_names) else .Failure
 }
@@ -296,8 +300,8 @@ main :: proc() -> int {
 		code = run_check(&arena, ".")
 	case .Build, .Publish, .Verify:
 		code = run_publish(&arena, ".", options)
-	case .Test:
-		code = run_test(&arena, ".", options)
+	case .Test, .Native_Inputs:
+		code = run_harness(&arena, ".", options)
 	}
 	return int(code)
 }

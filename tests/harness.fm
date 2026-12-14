@@ -552,6 +552,18 @@ c_render_modus_module_h :: proc(arena: ^memory.Arena) -> string {
 	return strings.builder_to_string(&b)
 }
 
+emit_native_inputs :: proc(arena: ^memory.Arena, output_dir: string) -> string {
+	source := environment_folder(arena, package_source_variable(.Stb_Dxt))
+	if len(source) == 0 do return "the environment names no STB_DXT_SOURCE; run `nix develop` first"
+	header, ok := os.read_entire_file(arena, concat(arena, []string{source, "/stb_dxt.h"}))
+	if !ok || len(header) == 0 do return "cannot read stb_dxt.h from STB_DXT_SOURCE"
+	if problem := generate_contract_headers(arena, output_dir); len(problem) > 0 do return problem
+	if !os.write_entire_file(concat(arena, []string{output_dir, "/stb_dxt.h"}), header) {
+		return "cannot write stb_dxt.h in the output directory"
+	}
+	return ""
+}
+
 generate_contract_headers :: proc(arena: ^memory.Arena, output_dir: string) -> string {
 	if !os.make_directory_all(output_dir) {
 		return "cannot create contract headers directory"
