@@ -553,13 +553,24 @@ c_render_modus_module_h :: proc(arena: ^memory.Arena) -> string {
 }
 
 emit_native_inputs :: proc(arena: ^memory.Arena, output_dir: string) -> string {
-	source := environment_folder(arena, package_source_variable(.Stb_Dxt))
-	if len(source) == 0 do return "the environment names no STB_DXT_SOURCE; run `nix develop` first"
-	header, ok := os.read_entire_file(arena, concat(arena, []string{source, "/stb_dxt.h"}))
-	if !ok || len(header) == 0 do return "cannot read stb_dxt.h from STB_DXT_SOURCE"
+	packages := [?]Package{.Stb_Dxt, .Stb_Image_Write}
+	headers: [len(packages)][]u8
+	// Read every source before changing an existing output directory.
+	for which, index in packages {
+		variable := package_source_variable(which)
+		source := environment_folder(arena, variable)
+		if len(source) == 0 do return concat(arena, []string{"the environment names no ", variable, "; run `nix develop` first"})
+		name := package_name(which)
+		header, ok := os.read_entire_file(arena, concat(arena, []string{source, "/", name, ".h"}))
+		if !ok || len(header) == 0 do return concat(arena, []string{"cannot read ", name, ".h from ", variable})
+		headers[index] = header
+	}
 	if problem := generate_contract_headers(arena, output_dir); len(problem) > 0 do return problem
-	if !os.write_entire_file(concat(arena, []string{output_dir, "/stb_dxt.h"}), header) {
-		return "cannot write stb_dxt.h in the output directory"
+	for which, index in packages {
+		name := package_name(which)
+		if !os.write_entire_file(concat(arena, []string{output_dir, "/", name, ".h"}), headers[index]) {
+			return concat(arena, []string{"cannot write ", name, ".h in the output directory"})
+		}
 	}
 	return ""
 }

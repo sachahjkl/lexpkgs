@@ -1,0 +1,34 @@
+module lexpkgs_tests
+
+import "formula:format"
+import "formula:linux"
+import "formula:os"
+import "formula:testing"
+import harness "harness.fm"
+
+native_encoder_headers :: proc(t: ^testing.T) {
+	// Use the same memory budget as the native-inputs command.
+	arena, backing, ok := harness.make_arena(2 * 1024 * 1024)
+	if !harness.expect_msg(t, ok, "allocate the native input arena") do return
+	defer harness.free_arena(backing)
+	base := harness.environment_folder(&arena, "TMPDIR")
+	if len(base) == 0 do base = "/tmp"
+	values := [2]format.Value{format.value(base), format.value(linux.process_identifier())}
+	dir := harness.fmt_text(&arena, "{}/lexpkgs_native_{}", values[:])
+	if !harness.expect_msg(t, !os.path_exists(dir), "use a fresh output directory") do return
+	defer _ = os.remove_tree(dir)
+	if !harness.expect_msg(t, os.write_entire_file(dir, transmute([]u8)"occupied"), "block the directory with a file") do return
+	problem := harness.emit_native_inputs(&arena, dir)
+	contents, read_ok := os.read_entire_file(&arena, dir)
+	_ = harness.expect_msg(t, len(problem) > 0 && read_ok && string(contents) == "occupied", "refuse to overwrite a file")
+	if !harness.expect_msg(t, os.remove_tree(dir), "remove the blocking file") do return
+	problem = harness.emit_native_inputs(&arena, dir)
+	if !harness.expect_msg(t, len(problem) == 0, problem) do return
+	for which in ([2]harness.Package{.Stb_Dxt, .Stb_Image_Write}) {
+		source := harness.environment_folder(&arena, harness.package_source_variable(which))
+		suffix := harness.concat(&arena, []string{"/", harness.package_name(which), ".h"})
+		expected, source_ok := os.read_entire_file(&arena, harness.concat(&arena, []string{source, suffix}))
+		actual, output_ok := os.read_entire_file(&arena, harness.concat(&arena, []string{dir, suffix}))
+		_ = harness.expect_msg(t, source_ok && output_ok && len(expected) > 0 && string(actual) == string(expected), suffix)
+	}
+}

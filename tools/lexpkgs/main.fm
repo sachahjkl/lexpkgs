@@ -3,7 +3,7 @@
 //
 // Commands:
 //   list                List all catalog packages in sorted order.
-//   native-inputs DIR   Write the contract headers and the pinned stb_dxt.h.
+//   native-inputs DIR   Write the contract headers and both pinned encoder headers.
 //   search <words>      Search the outputs of project.lex with modustool.
 //   check               Validate package manifests, Lex files, zero-POSIX rules,
 //                       CHANGELOG.md, changelog.d/, ROADMAP.md, and src/md/.
