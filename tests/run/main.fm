@@ -11,7 +11,7 @@ import tests ".."
 import harness "../harness.fm"
 
 Test_Entry :: struct {
-	name: string,
+	name:    string,
 	proc_fn: proc(t: ^testing.T),
 }
 
@@ -56,7 +56,7 @@ main :: proc() -> int {
 		}
 	}
 
-	entries := [34]Test_Entry{
+	entries := [34]Test_Entry {
 		{"modus_sdk_arena_and_capability_checks", tests.modus_sdk_arena_and_capability_checks},
 		{"lex_declarations_evaluate", tests.lex_declarations_evaluate},
 		{"lex_declarations_refuse_wrong_files", tests.lex_declarations_refuse_wrong_files},
@@ -93,13 +93,13 @@ main :: proc() -> int {
 		{"sqlite_refuses_calls_on_a_closed_session", tests.sqlite_refuses_calls_on_a_closed_session},
 	}
 
-	extra_sqlite := [4]Test_Entry{
+	extra_sqlite := [4]Test_Entry {
 		{"sqlite_refuses_bad_open_options", tests.sqlite_refuses_bad_open_options},
 		{"sqlite_refuses_bad_sql_and_small_outputs", tests.sqlite_refuses_bad_sql_and_small_outputs},
 		{"sqlite_runs_typed_queries_and_reopens_over_synced_bytes", tests.sqlite_runs_typed_queries_and_reopens_over_synced_bytes},
 		{"sqlite_refuses_a_query_past_its_heap", tests.sqlite_refuses_a_query_past_its_heap},
 	}
-	last_sqlite := Test_Entry{"sqlite_grows_the_database_place_between_calls", tests.sqlite_grows_the_database_place_between_calls}
+	last_sqlite := Test_Entry {"sqlite_grows_the_database_place_between_calls", tests.sqlite_grows_the_database_place_between_calls}
 
 	run_entry :: proc(arena: ^memory.Arena, filters: []string, entry: Test_Entry, ran: ^int, failed_tests: ^int) {
 		if !name_selected(filters, entry.name) do return
@@ -110,12 +110,12 @@ main :: proc() -> int {
 		defer memory.arena_reset(arena, mark)
 		if t.failed > 0 {
 			failed_tests^ += 1
-			v := [2]format.Value{format.value(entry.name), format.value(t.failed)}
+			v := [2]format.Value {format.value(entry.name), format.value(t.failed)}
 			if msg, ok := format.format_arena(arena, "FAIL {} ({} failed check(s))\n", v[:]); ok {
 				_ = os.write_standard_error(msg)
 			}
 		} else {
-			v := [2]format.Value{format.value(entry.name), format.value(t.checks)}
+			v := [2]format.Value {format.value(entry.name), format.value(t.checks)}
 			if msg, ok := format.format_arena(arena, "PASS {} ({} checks)\n", v[:]); ok {
 				_ = os.write_standard_output(msg)
 			}
@@ -137,7 +137,7 @@ main :: proc() -> int {
 		return 1
 	}
 
-	v := [2]format.Value{format.value(ran - failed_tests), format.value(ran)}
+	v := [2]format.Value {format.value(ran - failed_tests), format.value(ran)}
 	if summary, ok := format.format_arena(&arena, "lexpkgs tests: {} of {} passed\n", v[:]); ok {
 		_ = os.write_standard_output(summary)
 	}

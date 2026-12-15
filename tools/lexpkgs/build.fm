@@ -17,10 +17,10 @@ build :: proc() {
 	assert(compiler.workspace_compile(workspace, "main.fm"))
 	when target.OS == .Windows {
 		kernel32_names := windows.KERNEL32_PROCEDURES
-		imports := [1]pe.Import_Library{{
-			library_name = "kernel32.dll",
-			procedures   = kernel32_names[:],
-		}}
+		imports := [1]pe.Import_Library {{
+				library_name = "kernel32.dll",
+				procedures   = kernel32_names[:],
+			}}
 		assert(pe.write_windows(workspace, "main", pe.SUBSYSTEM_WINDOWS_CUI, imports[:], nil, "lexpkgs.exe"))
 	} else {
 		assert(elf.write(workspace, "main", "lexpkgs"))

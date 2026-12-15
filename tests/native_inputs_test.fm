@@ -15,11 +15,11 @@ native_image_headers :: proc(t: ^testing.T) {
 	defer harness.free_arena(backing)
 	base := harness.environment_folder(&arena, "TMPDIR")
 	if len(base) == 0 do base = "/tmp"
-	values := [2]format.Value{format.value(base), format.value(linux.process_identifier())}
-	dir := harness.fmt_text(&arena, "{}/lexpkgs_native_{}", values[:])
+	values := [2]format.Value {format.value(base), format.value(linux.process_identifier())}
+	dir    := harness.fmt_text(&arena, "{}/lexpkgs_native_{}", values[:])
 	if !harness.expect_msg(t, !os.path_exists(dir), "use a fresh output directory") do return
 	defer _ = os.remove_tree(dir)
-	if !harness.expect_msg(t, os.write_entire_file(dir, transmute([]u8)"occupied"), "block the directory with a file") do return
+	if !harness.expect_msg(t, os.write_entire_file(dir, transmute([]u8) "occupied"), "block the directory with a file") do return
 	problem := harness.emit_native_inputs(&arena, dir)
 	contents, read_ok := os.read_entire_file(&arena, dir)
 	_ = harness.expect_msg(t, len(problem) > 0 && read_ok && string(contents) == "occupied", "refuse to overwrite a file")
@@ -28,44 +28,44 @@ native_image_headers :: proc(t: ^testing.T) {
 	if !harness.expect_msg(t, len(problem) == 0, problem) do return
 	for which in harness.native_image_packages() {
 		source := harness.environment_folder(&arena, harness.package_source_variable(which))
-		suffix := harness.concat(&arena, []string{"/", harness.package_name(which), ".h"})
-		expected, source_ok := os.read_entire_file(&arena, harness.concat(&arena, []string{source, suffix}))
-		actual, output_ok := os.read_entire_file(&arena, harness.concat(&arena, []string{dir, suffix}))
+		suffix := harness.concat(&arena, []string {"/", harness.package_name(which), ".h"})
+		expected, source_ok := os.read_entire_file(&arena, harness.concat(&arena, []string {source, suffix}))
+		actual, output_ok   := os.read_entire_file(&arena, harness.concat(&arena, []string {dir, suffix}))
 		_ = harness.expect_msg(t, source_ok && output_ok && len(expected) > 0 && string(actual) == string(expected), suffix)
 	}
 	// Plan value: compare two copies of the largest file, the SQLite amalgamation.
 	scratch, bytes, allocated := harness.make_arena(32 * 1024 * 1024)
 	if !harness.expect_msg(t, allocated, "allocate source comparison storage") do return
 	defer harness.free_arena(bytes)
-	packages := [6]harness.Package{.Stb_Truetype, .Stb_Vorbis, .Miniaudio, .Zstd, .Lua, .Sqlite}
+	packages := [6]harness.Package {.Stb_Truetype, .Stb_Vorbis, .Miniaudio, .Zstd, .Lua, .Sqlite}
 	for which in packages {
-		name := harness.package_name(which)
+		name   := harness.package_name(which)
 		source := harness.environment_folder(&arena, harness.package_source_variable(which))
-		root := harness.concat(&arena, []string{dir, "/", name})
-		index, index_ok := os.read_entire_file(&arena, harness.concat(&arena, []string{root, ".files"}))
-		if !harness.expect_msg(t, index_ok && len(index) > 0 && index[len(index)-1] == '\n', name) do return
-		recipe_path := harness.concat(&arena, []string{harness.repository_folder(&arena), "/pkgs/", name, "/", name, ".recipe"})
+		root   := harness.concat(&arena, []string {dir, "/", name})
+		index, index_ok := os.read_entire_file(&arena, harness.concat(&arena, []string {root, ".files"}))
+		if !harness.expect_msg(t, index_ok && len(index) > 0 && index[len(index) - 1] == '\n', name) do return
+		recipe_path       := harness.concat(&arena, []string {harness.repository_folder(&arena), "/pkgs/", name, "/", name, ".recipe"})
 		recipe, recipe_ok := os.read_entire_file(&arena, recipe_path)
 		if !harness.expect_msg(t, recipe_ok, recipe_path) do return
-		list := harness.concat(&arena, []string{"\n", string(index)})
+		list     := harness.concat(&arena, []string {"\n", string(index)})
 		lines, _ := strings.split_byte(&arena, string(recipe), '\n')
 		for line in lines {
 			if !strings.has_prefix(line, "compile: ") do continue
-			unit := harness.concat(&arena, []string{"\n", line[len("compile: "):], "\n"})
-			_ = harness.expect_msg(t, strings.index_string(list, unit) >= 0, line)
+			unit := harness.concat(&arena, []string {"\n", line[len("compile: "):], "\n"})
+			_     = harness.expect_msg(t, strings.index_string(list, unit) >= 0, line)
 		}
 		previous := ""
-		paths, _ := strings.split_byte(&arena, string(index[:len(index)-1]), '\n')
+		paths, _ := strings.split_byte(&arena, string(index[:len(index) - 1]), '\n')
 		for path in paths {
 			mark := memory.arena_mark(&scratch)
 			defer memory.arena_reset(&scratch, mark)
 			if !harness.expect_msg(t, previous < path, "file list must increase strictly") do return
 			previous = path
-			unit := harness.concat(&scratch, []string{"\ncompile: ", path, "\n"})
+			unit    := harness.concat(&scratch, []string {"\ncompile: ", path, "\n"})
 			allowed := strings.has_suffix(path, ".h") || strings.index_string(string(recipe), unit) >= 0
 			if !harness.expect_msg(t, allowed, path) do return
-			expected, source_ok := os.read_entire_file(&scratch, harness.concat(&scratch, []string{source, "/", path}))
-			actual, output_ok := os.read_entire_file(&scratch, harness.concat(&scratch, []string{root, "/", path}))
+			expected, source_ok := os.read_entire_file(&scratch, harness.concat(&scratch, []string {source, "/", path}))
+			actual, output_ok   := os.read_entire_file(&scratch, harness.concat(&scratch, []string {root, "/", path}))
 			_ = harness.expect_msg(t, source_ok && output_ok && len(expected) > 0 && string(actual) == string(expected), path)
 		}
 	}

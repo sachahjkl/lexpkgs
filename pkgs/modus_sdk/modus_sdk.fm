@@ -5,7 +5,7 @@ module modus_sdk
 
 // Closed status set returned by modus_sdk operations.
 Sdk_Status :: enum u8 {
-	Ok                  = 0,
+	Ok = 0,
 	Empty_Input         = 1,
 	Buffer_Too_Small    = 2,
 	Alignment_Refused   = 3,
@@ -49,7 +49,7 @@ Linear_Arena :: struct {
 
 // linear_arena_make binds a Linear_Arena to a caller-lent memory slice.
 linear_arena_make :: proc "contextless" (backing: []u8) -> Linear_Arena {
-	return Linear_Arena{backing = backing, offset = Byte_Count(0)}
+	return Linear_Arena {backing = backing, offset = Byte_Count(0)}
 }
 
 // linear_arena_remaining returns the unused byte count remaining in arena.
@@ -89,8 +89,8 @@ linear_arena_allocate :: proc "contextless" (
 	if aligned < current || count > len(arena.backing) - aligned {
 		return nil, .Buffer_Too_Small
 	}
-	slice_out = arena.backing[aligned : aligned + count]
-	for index in 0 ..< len(slice_out) {
+	slice_out = arena.backing[aligned:aligned + count]
+	for index in 0..<len(slice_out) {
 		slice_out[index] = 0
 	}
 	arena.offset = Byte_Count(aligned + count)
@@ -117,7 +117,7 @@ program_tree_entry_validate :: proc "contextless" (entry_name: string) -> Sdk_St
 	if entry_name == "." || entry_name == ".." {
 		return .Path_Refused
 	}
-	bytes := transmute([]u8)entry_name
+	bytes := transmute([]u8) entry_name
 	for ch in bytes {
 		if ch == 0 || ch == '/' || ch == '\\' {
 			return .Path_Refused

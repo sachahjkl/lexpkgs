@@ -23,7 +23,7 @@ Stb_Image_Write_Exports :: struct {
 }
 
 stb_image_write_exports :: proc(loaded: harness.Loaded_Module) -> Stb_Image_Write_Exports {
-	return Stb_Image_Write_Exports{
+	return Stb_Image_Write_Exports {
 		encode = harness.export_of(loaded, "stb_image_write_encode"),
 	}
 }
@@ -44,8 +44,8 @@ stb_image_write_draw :: proc(arena: ^memory.Arena) -> []u8 {
 	width :: STB_IMAGE_WRITE_TEST_WIDTH
 	height :: STB_IMAGE_WRITE_TEST_HEIGHT
 	pixels, _ := memory.arena_allocate_bytes(arena, width * height * 4, 8)
-	for y in 0 ..< height {
-		for x in 0 ..< width {
+	for y in 0..<height {
+		for x in 0..<width {
 			off := (y * width + x) * 4
 			pixels[off + 0] = u8(x * 255 / (width - 1))
 			pixels[off + 1] = u8(y * 255 / (height - 1))
@@ -66,13 +66,13 @@ stb_image_write_encode_bytes :: proc(
 	capacity: int,
 	stbiw_arena: []u8,
 ) -> (encoded: []u8, answer: harness.Answer, error: errors.Error_Record) {
-	buf, _ := memory.arena_allocate_bytes(mem_arena, capacity, 8)
-	encoded = buf
-	pixels_place := harness.place_read(pixels)
+	buf, _        := memory.arena_allocate_bytes(mem_arena, capacity, 8)
+	encoded        = buf
+	pixels_place  := harness.place_read(pixels)
 	encoded_place := harness.place_append(encoded)
-	arena_place := harness.place_read(stbiw_arena)
-	answer = stb_image_write_call_encode(exports, &pixels_place, width, height, format, &encoded_place, &arena_place, &error)
-	encoded = encoded[:encoded_place.count]
+	arena_place   := harness.place_read(stbiw_arena)
+	answer         = stb_image_write_call_encode(exports, &pixels_place, width, height, format, &encoded_place, &arena_place, &error)
+	encoded        = encoded[:encoded_place.count]
 	return
 }
 
@@ -93,12 +93,12 @@ stb_image_write_refuses_bad_arguments :: proc(t: ^testing.T) {
 	if !harness.expect_msg(t, a_ok, "allocate stb_image_write arena") do return
 	defer _ = os.memory_free(stbiw_arena)
 
-	exports := stb_image_write_exports(loaded)
+	exports   := stb_image_write_exports(loaded)
 	operation := harness.export_number(loaded, "stb_image_write_encode")
-	pixels := stb_image_write_draw(&work_arena)
-	width := i64(STB_IMAGE_WRITE_TEST_WIDTH)
-	height := i64(STB_IMAGE_WRITE_TEST_HEIGHT)
-	capacity := len(pixels) * 2 + 1024
+	pixels    := stb_image_write_draw(&work_arena)
+	width     := i64(STB_IMAGE_WRITE_TEST_WIDTH)
+	height    := i64(STB_IMAGE_WRITE_TEST_HEIGHT)
+	capacity  := len(pixels) * 2 + 1024
 
 	_, answer, error := stb_image_write_encode_bytes(&work_arena, exports, pixels[:0], width, height, .Png, capacity, stbiw_arena)
 	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Empty, 1, operation)
@@ -127,12 +127,12 @@ stb_image_write_refuses_bad_arguments :: proc(t: ^testing.T) {
 
 	for format in Stb_Image_Write_Format {
 		whole, whole_answer, _ := stb_image_write_encode_bytes(&work_arena, exports, pixels, width, height, format, capacity, stbiw_arena)
-		_ = harness.expect_val(t, whole_answer.outcome, call_outcome.Call_Outcome.Succeeded)
+		_         = harness.expect_val(t, whole_answer.outcome, call_outcome.Call_Outcome.Succeeded)
 		small, _ := memory.arena_allocate_bytes(&work_arena, len(whole) - 1, 8)
-		for i in 0 ..< len(small) do small[i] = 0xA5
+		for i in 0..<len(small) do small[i] = 0xA5
 		pixels_place := harness.place_read(pixels)
-		small_place := harness.place_append(small)
-		arena_place := harness.place_read(stbiw_arena)
+		small_place  := harness.place_append(small)
+		arena_place  := harness.place_read(stbiw_arena)
 		small_error: errors.Error_Record
 		small_answer := stb_image_write_call_encode(exports, &pixels_place, width, height, format, &small_place, &arena_place, &small_error)
 		_ = harness.expect_refusal(t, small_answer, small_error, .Budget_Or_Capacity_Exhausted, .Too_Small, 5, operation)
@@ -156,17 +156,17 @@ stb_image_write_refuses_bad_arguments :: proc(t: ^testing.T) {
 	_ = harness.expect_val(t, answer.outcome, call_outcome.Call_Outcome.Succeeded)
 
 	pixels_place := harness.place_read(pixels)
-	no_memory := module.Table_Place{address = 0, count = 0, capacity = 16}
-	arena_place := harness.place_read(stbiw_arena)
-	answer = stb_image_write_call_encode(exports, &pixels_place, width, height, .Png, &no_memory, &arena_place, &error)
+	no_memory    := module.Table_Place {address = 0, count = 0, capacity = 16}
+	arena_place  := harness.place_read(stbiw_arena)
+	answer        = stb_image_write_call_encode(exports, &pixels_place, width, height, .Png, &no_memory, &arena_place, &error)
 	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Address, 5, operation)
 }
 
 @(private = "file")
 Stbiw_Decoded_Info :: struct {
-	width:            u32,
-	height:           u32,
-	channels:         u32,
+	width:    u32,
+	height:   u32,
+	channels: u32,
 	bits_per_channel: u32,
 }
 
@@ -187,7 +187,7 @@ stb_image_write_round_trips_a_drawn_image :: proc(t: ^testing.T) {
 	defer _ = os.memory_free(scratch_arena)
 
 	write_exports := stb_image_write_exports(writer)
-	decode_fn := harness.export_of(reader, "stb_image_decode")
+	decode_fn     := harness.export_of(reader, "stb_image_decode")
 
 	pixels := stb_image_write_draw(&work_arena)
 	width :: STB_IMAGE_WRITE_TEST_WIDTH
@@ -199,14 +199,14 @@ stb_image_write_round_trips_a_drawn_image :: proc(t: ^testing.T) {
 
 		decoded_buf, _ := memory.arena_allocate_bytes(&work_arena, len(pixels), 8)
 		rows: [1]Stbiw_Decoded_Info
-		enc_place := harness.place_read(encoded)
-		dec_place := harness.place_append(decoded_buf)
-		info_place := harness.place_of_records(rows[:])
+		enc_place   := harness.place_read(encoded)
+		dec_place   := harness.place_append(decoded_buf)
+		info_place  := harness.place_of_records(rows[:])
 		arena_place := harness.place_read(scratch_arena)
 		dec_err: errors.Error_Record
 		dec_answer := harness.call_c_answer(decode_fn, harness.ptr_arg(&enc_place), harness.ptr_arg(&dec_place), harness.ptr_arg(&info_place), harness.ptr_arg(&arena_place), harness.ptr_arg(&dec_err))
 		if !harness.expect_val(t, dec_answer.outcome, call_outcome.Call_Outcome.Succeeded) do continue
-		_ = harness.expect_val(t, rows[0], Stbiw_Decoded_Info{width, height, 4, 8})
+		_ = harness.expect_val(t, rows[0], Stbiw_Decoded_Info {width, height, 4, 8})
 		_ = harness.expect_msg(t, memory.bytes_equal(decoded_buf[:dec_place.count], pixels), "stb_image decodes the drawn pixels")
 
 		if format == .Png {
@@ -224,7 +224,7 @@ stb_image_write_round_trips_a_drawn_image :: proc(t: ^testing.T) {
 // run: run_stb_image_write_unit_tests() == 0
 run_stb_image_write_unit_tests :: proc() -> int {
 	backing: [65536]u8
-	a := memory.arena_make(backing[:])
+	a      := memory.arena_make(backing[:])
 	pixels := stb_image_write_draw(&a)
 	return 0 if len(pixels) == STB_IMAGE_WRITE_TEST_WIDTH * STB_IMAGE_WRITE_TEST_HEIGHT * 4 else 1
 }

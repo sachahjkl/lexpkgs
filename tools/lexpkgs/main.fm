@@ -40,7 +40,7 @@ run_command :: proc(arena: ^memory.Arena, command: []string) -> bool {
 	if len(command) == 0 do return false
 	exit_code, started := os.run_process(arena, command[0], command[1:])
 	if !started {
-		v := [1]format.Value{format.value(command[0])}
+		v := [1]format.Value {format.value(command[0])}
 		write_err_line(chk.fmt_text(arena, "lexpkgs: cannot start {}", v[:]))
 		return false
 	}
@@ -73,7 +73,7 @@ temp_test_binary_path :: proc(arena: ^memory.Arena) -> string {
 	if !has_tmp || len(temp_base) == 0 {
 		temp_base = "/tmp"
 	}
-	v := [2]format.Value{format.value(chk.trim_right_slash(temp_base)), format.value(linux.process_identifier())}
+	v := [2]format.Value {format.value(chk.trim_right_slash(temp_base)), format.value(linux.process_identifier())}
 	return chk.fmt_text(arena, "{}/lexpkgs_packages_test_{}", v[:])
 }
 
@@ -90,7 +90,7 @@ run_tests_binary :: proc(arena: ^memory.Arena, root: string, modus: string, name
 	}
 
 	run_cmd := collections.array_make(arena, string)
-	_ = collections.array_append(&run_cmd, output)
+	_        = collections.array_append(&run_cmd, output)
 	for name in names {
 		_ = collections.array_append(&run_cmd, name)
 	}
@@ -100,7 +100,7 @@ run_tests_binary :: proc(arena: ^memory.Arena, root: string, modus: string, name
 run_list :: proc(arena: ^memory.Arena, root: string) -> chk.Exit_Code {
 	packages, err := chk.discover_packages(arena, root)
 	if len(err) > 0 {
-		v := [1]format.Value{format.value(err)}
+		v := [1]format.Value {format.value(err)}
 		write_err_line(chk.fmt_text(arena, "lexpkgs: {}", v[:]))
 		return .Failure
 	}
@@ -135,16 +135,16 @@ run_lex_check :: proc(arena: ^memory.Arena, root: string) -> bool {
 	}
 
 	lint_cmd := collections.array_make(arena, string)
-	_ = collections.array_append(&lint_cmd, lex_bin)
-	_ = collections.array_append(&lint_cmd, "lint")
+	_         = collections.array_append(&lint_cmd, lex_bin)
+	_         = collections.array_append(&lint_cmd, "lint")
 	for f in projects {
 		_ = collections.array_append(&lint_cmd, f)
 	}
 
 	ok := run_command(arena, collections.array_slice(&format_cmd))
-	ok = run_command(arena, collections.array_slice(&lint_cmd)) && ok
+	ok  = run_command(arena, collections.array_slice(&lint_cmd)) && ok
 
-	lex_test_names := [2]string{"lex_declarations_evaluate", "lex_declarations_refuse_wrong_files"}
+	lex_test_names := [2]string {"lex_declarations_evaluate", "lex_declarations_refuse_wrong_files"}
 	ok = run_tests_binary(arena, root, modus, lex_test_names[:]) && ok
 	return ok
 }
@@ -152,18 +152,18 @@ run_lex_check :: proc(arena: ^memory.Arena, root: string) -> bool {
 run_check :: proc(arena: ^memory.Arena, root: string) -> chk.Exit_Code {
 	problems := chk.check_repository(arena, root)
 	for issue in problems {
-		v := [1]format.Value{format.value(issue)}
+		v := [1]format.Value {format.value(issue)}
 		write_err_line(chk.fmt_text(arena, "lexpkgs: check failed: {}", v[:]))
 	}
 	lex_ok := run_lex_check(arena, root)
 	if len(problems) > 0 || !lex_ok {
 		suffix := "" if lex_ok else ", and the Lex check failed"
-		v := [2]format.Value{format.value(len(problems)), format.value(suffix)}
+		v      := [2]format.Value {format.value(len(problems)), format.value(suffix)}
 		write_err_line(chk.fmt_text(arena, "lexpkgs: {} check problem(s) found{}", v[:]))
 		return .Failure
 	}
 	packages, _ := chk.discover_packages(arena, root)
-	v := [1]format.Value{format.value(len(packages))}
+	v := [1]format.Value {format.value(len(packages))}
 	write_out_line(chk.fmt_text(arena, "lexpkgs: ok ({} packages verified, zero POSIX includes, Lex declarations evaluated by modus)", v[:]))
 	return .Ok
 }
@@ -171,23 +171,23 @@ run_check :: proc(arena: ^memory.Arena, root: string) -> chk.Exit_Code {
 run_libraries :: proc(arena: ^memory.Arena, root: string, options: chk.Command_Options) -> chk.Exit_Code {
 	packages, err := chk.discover_packages(arena, root)
 	if len(err) > 0 {
-		v := [1]format.Value{format.value(err)}
+		v := [1]format.Value {format.value(err)}
 		write_err_line(chk.fmt_text(arena, "lexpkgs: {}", v[:]))
 		return .Failure
 	}
-	targets := collections.array_make(arena, string)
+	targets     := collections.array_make(arena, string)
 	target_name := string(options.package_name)
 	if len(target_name) > 0 {
 		found := false
 		for name in packages {
 			if name == target_name {
 				found = true
-				_ = collections.array_append(&targets, name)
+				_     = collections.array_append(&targets, name)
 				break
 			}
 		}
 		if !found {
-			v := [1]format.Value{format.value(target_name)}
+			v := [1]format.Value {format.value(target_name)}
 			write_err_line(chk.fmt_text(arena, "lexpkgs: unknown package `{}`", v[:]))
 			return .Usage
 		}
@@ -200,7 +200,7 @@ run_libraries :: proc(arena: ^memory.Arena, root: string, options: chk.Command_O
 	problems := chk.check_repository(arena, root)
 	if len(problems) > 0 {
 		for issue in problems {
-			v := [1]format.Value{format.value(issue)}
+			v := [1]format.Value {format.value(issue)}
 			write_err_line(chk.fmt_text(arena, "lexpkgs: cannot use the catalog: {}", v[:]))
 		}
 		return .Failure
@@ -214,29 +214,29 @@ run_libraries :: proc(arena: ^memory.Arena, root: string, options: chk.Command_O
 	if options.kind != .Verify {
 		action = "build" if options.kind == .Build else "publish"
 		if !run_lex_check(arena, root) do return .Failure
-		inputs := chk.Command_Options{kind = .Native_Inputs, output_directory = folder}
+		inputs := chk.Command_Options {kind = .Native_Inputs, output_directory = folder}
 		if run_harness(arena, root, inputs) != .Ok do return .Failure
-		sdk := chk.join2(arena, abs, "pkgs/modus_sdk")
+		sdk   := chk.join2(arena, abs, "pkgs/modus_sdk")
 		stage := chk.join2(arena, abs, "build/sdk")
 		if !os.make_directory_all(stage) do return .Failure
-		for file in ([3]string{"module.lex", "exports.fm", "exports_test.fm"}) {
+		for file in ([3]string { "module.lex", "exports.fm", "exports_test.fm" }) {
 			from := chk.join2(arena, chk.join2(arena, sdk, "callable"), file)
-			if !run_command(arena, []string{"cp", from, stage}) do return .Failure
+			if !run_command(arena, []string { "cp", from, stage }) do return .Failure
 		}
-		if !run_command(arena, []string{"patch", "-s", "-o", chk.join2(arena, stage, "modus_sdk.fm"), chk.join2(arena, sdk, "modus_sdk.fm"), chk.join2(arena, sdk, "callable/header.patch")}) do return .Failure
-		if !run_command(arena, []string{"env", "-C", options.system_root, "nix", "develop", "-c", "modustool", "module-build", stage, "--release", "--out", chk.join2(arena, folder, "modus_sdk.module")}) do return .Failure
+		if !run_command(arena, []string { "patch", "-s", "-o", chk.join2(arena, stage, "modus_sdk.fm"), chk.join2(arena, sdk, "modus_sdk.fm"), chk.join2(arena, sdk, "callable/header.patch") }) do return .Failure
+		if !run_command(arena, []string { "env", "-C", options.system_root, "nix", "develop", "-c", "modustool", "module-build", stage, "--release", "--out", chk.join2(arena, folder, "modus_sdk.module") }) do return .Failure
 	}
-	if !run_command(arena, []string{"cp", chk.join2(arena, abs, "project.lex"), folder}) do return .Failure
+	if !run_command(arena, []string { "cp", chk.join2(arena, abs, "project.lex"), folder }) do return .Failure
 	command := collections.array_make(arena, string)
-	for arg in ([12]string{"env", "-C", options.system_root, "nix", "develop", "-c", "modustool", "cache-libraries", action, folder, "--release", "--jobs=2"}) {
+	for arg in ([12]string { "env", "-C", options.system_root, "nix", "develop", "-c", "modustool", "cache-libraries", action, folder, "--release", "--jobs=2" }) {
 		_ = collections.array_append(&command, arg)
 	}
 	for name in collections.array_slice(&targets) {
 		_ = collections.array_append(&command, name)
 	}
 	if options.kind != .Build {
-		v := [1]format.Value{format.value(string(options.cache_target))}
-		_ = collections.array_append(&command, chk.fmt_text(arena, "--endpoint={}", v[:]))
+		v := [1]format.Value {format.value(string(options.cache_target))}
+		_  = collections.array_append(&command, chk.fmt_text(arena, "--endpoint={}", v[:]))
 	}
 	if options.kind == .Publish {
 		_ = collections.array_append(&command, "--signer-key")
@@ -253,7 +253,7 @@ run_harness :: proc(arena: ^memory.Arena, root: string, options: chk.Command_Opt
 		return .Usage
 	}
 	if options.kind == .Native_Inputs {
-		return .Ok if run_tests_binary(arena, root, modus, []string{"--native-inputs", options.output_directory}) else .Failure
+		return .Ok if run_tests_binary(arena, root, modus, []string { "--native-inputs", options.output_directory }) else .Failure
 	}
 	return .Ok if run_tests_binary(arena, root, modus, options.test_names) else .Failure
 }
@@ -275,7 +275,7 @@ main :: proc() -> int {
 
 	options, problem := chk.command_parse(&arena, cli_args)
 	if len(problem) > 0 {
-		v := [1]format.Value{format.value(problem)}
+		v := [1]format.Value {format.value(problem)}
 		write_err_line(chk.fmt_text(&arena, "lexpkgs: {}", v[:]))
 		return int(chk.Exit_Code.Usage)
 	}
@@ -286,7 +286,7 @@ main :: proc() -> int {
 		code = run_list(&arena, ".")
 	case .Search:
 		command := collections.array_make(&arena, string)
-		for arg in ([4]string{"modustool", "lex", "search", "."}) {
+		for arg in ([4]string { "modustool", "lex", "search", "." }) {
 			_ = collections.array_append(&command, arg)
 		}
 		for word in options.search_words {

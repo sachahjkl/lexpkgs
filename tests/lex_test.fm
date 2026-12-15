@@ -24,7 +24,7 @@ LEX_EVALUATION_BYTES :: 16 * 1024
 lex_hash_hex :: proc(buf: ^[64]u8, hash: blake3.Hash) -> string {
 	digits := "0123456789abcdef"
 	for value, index in hash {
-		buf[2 * index] = digits[value >> 4]
+		buf[2 * index]     = digits[value >> 4]
 		buf[2 * index + 1] = digits[value & 0x0F]
 	}
 	return string(buf[:])
@@ -33,19 +33,19 @@ lex_hash_hex :: proc(buf: ^[64]u8, hash: blake3.Hash) -> string {
 // lex_catalog builds a canonical modus input record with typed module hashes
 // for every builder module referenced by lexpkgs Lex declarations.
 lex_catalog :: proc(arena: ^memory.Arena) -> string {
-	names := [6]string{"root_service", "console", "c_builder", "c_compiler", "assembler", "host"}
-	b := strings.builder_make(arena)
-	_ = strings.builder_append_string(&b, "{\n  catalog = {\n    modules = {\n")
+	names := [6]string {"root_service", "console", "c_builder", "c_compiler", "assembler", "host"}
+	b     := strings.builder_make(arena)
+	_      = strings.builder_append_string(&b, "{\n  catalog = {\n    modules = {\n")
 	for name in names {
-		tag := harness.concat(arena, []string{name, "-module"})
-		digest := blake3.hash(transmute([]u8)tag)
+		tag    := harness.concat(arena, []string {name, "-module"})
+		digest := blake3.hash(transmute([]u8) tag)
 		hex_buf: [64]u8
 		hex := lex_hash_hex(&hex_buf, digest)
-		_ = strings.builder_append_string(&b, "      ")
-		_ = strings.builder_append_string(&b, name)
-		_ = strings.builder_append_string(&b, " = module(blake3:")
-		_ = strings.builder_append_string(&b, hex)
-		_ = strings.builder_append_string(&b, "),\n")
+		_    = strings.builder_append_string(&b, "      ")
+		_    = strings.builder_append_string(&b, name)
+		_    = strings.builder_append_string(&b, " = module(blake3:")
+		_    = strings.builder_append_string(&b, hex)
+		_    = strings.builder_append_string(&b, "),\n")
 	}
 	_ = strings.builder_append_string(&b, "    },\n  },\n}\n")
 	return strings.builder_to_string(&b)
@@ -53,12 +53,12 @@ lex_catalog :: proc(arena: ^memory.Arena) -> string {
 
 @(private = "file")
 lex_workspace_create :: proc() -> (ws: ^lex_evaluator.Declaration_Workspace, raw_mem: rawptr) {
-	ws = (^lex_evaluator.Declaration_Workspace)(_rt.heap_alloc(size_of(lex_evaluator.Declaration_Workspace)))
-	pools := lex_evaluator.declaration_pools_of_scale(0)
+	ws        = (^lex_evaluator.Declaration_Workspace)(_rt.heap_alloc(size_of(lex_evaluator.Declaration_Workspace)))
+	pools    := lex_evaluator.declaration_pools_of_scale(0)
 	ws_bytes := lex_evaluator.declaration_workspace_bytes(pools)
-	raw_mem = _rt.heap_alloc(ws_bytes + 64)
-	aligned := ([^]u8)(uintptr((uintptr(raw_mem) + 63) &~ uintptr(63)))
-	carved := lex_evaluator.declaration_workspace_carve(ws, aligned[:ws_bytes], pools)
+	raw_mem   = _rt.heap_alloc(ws_bytes + 64)
+	aligned  := ([^]u8)(uintptr((uintptr(raw_mem) + 63) &~ uintptr(63)))
+	carved   := lex_evaluator.declaration_workspace_carve(ws, aligned[:ws_bytes], pools)
 	assert(carved)
 	return ws, raw_mem
 }
@@ -80,11 +80,11 @@ lex_project_problem :: proc(
 	catalog: string,
 	outputs: []string,
 ) -> string {
-	bindings := [1]lex_evaluator.Declaration_Binding{{name = "modus", kind = .Lex_Source, source = catalog}}
-	config := lex_evaluator.Declaration_Config{
+	bindings := [1]lex_evaluator.Declaration_Binding {{name = "modus", kind = .Lex_Source, source = catalog}}
+	config := lex_evaluator.Declaration_Config {
 		bindings    = bindings[:],
 		has_here    = true,
-		here_hash   = blake3.hash(transmute([]u8)name),
+		here_hash   = blake3.hash(transmute([]u8) name),
 		stack_bytes = 2 * 1024 * 1024,
 	}
 	ws, raw_mem := lex_workspace_create()
@@ -92,19 +92,19 @@ lex_project_problem :: proc(
 
 	result := lex_evaluator.declaration_evaluate(ws, project, "", config)
 	if !result.ok {
-		v := [3]format.Value{format.value(result.line), format.value(result.column), format.value(result.detail)}
+		v := [3]format.Value {format.value(result.line), format.value(result.column), format.value(result.detail)}
 		return harness.fmt_text(arena, "project.lex does not evaluate at line {} column {}: {}", v[:])
 	}
 	for output in outputs {
-		field := harness.concat(arena, []string{"outputs.", output})
+		field         := harness.concat(arena, []string {"outputs.", output})
 		output_result := lex_evaluator.declaration_evaluate(ws, project, field, config)
 		if !output_result.ok {
-			v := [3]format.Value{format.value(output), format.value(int(output_result.failure_kind)), format.value(output_result.detail)}
+			v := [3]format.Value {format.value(output), format.value(int(output_result.failure_kind)), format.value(output_result.detail)}
 			return harness.fmt_text(arena, "outputs.{} failed (kind {}): {}", v[:])
 		}
 		val := lex_evaluator.unwrap_described(&ws.evaluation, output_result.value)
 		if val.kind != .Recipe_Ref {
-			v := [2]format.Value{format.value(output), format.value(int(val.kind))}
+			v := [2]format.Value {format.value(output), format.value(int(val.kind))}
 			return harness.fmt_text(arena, "outputs.{} has kind {}, expected Recipe_Ref", v[:])
 		}
 	}
@@ -118,7 +118,7 @@ lex_project_problem :: proc(
 	eval_hdr, eval_reader, hdr_refusal := declaration_eval.output_read_header(evaluation[:length])
 	if hdr_refusal != .None || eval_hdr.status != .Ok {
 		refusal_detail, _ := declaration_eval.output_read_string(&eval_reader)
-		v := [2]format.Value{format.value(int(eval_hdr.failure_kind)), format.value(refusal_detail)}
+		v := [2]format.Value {format.value(int(eval_hdr.failure_kind)), format.value(refusal_detail)}
 		return harness.fmt_text(arena, "serialized evaluation refused (kind {}): {}", v[:])
 	}
 
@@ -138,8 +138,8 @@ lex_project_problem :: proc(
 	lexicons_core.state_init(state)
 	lexicons_core.loaded_lexicons_init(table, pr.memory_private_store_port(store))
 
-	if _, refusal := lexicons_core.load_lexicon(table, state, 1, transmute([]u8)name, evaluation[:length], pins_eval_buf[:pins_len]); refusal != .None {
-		v := [1]format.Value{format.value(int(refusal))}
+	if _, refusal := lexicons_core.load_lexicon(table, state, 1, transmute([]u8) name, evaluation[:length], pins_eval_buf[:pins_len]); refusal != .None {
+		v := [1]format.Value {format.value(int(refusal))}
 		return harness.fmt_text(arena, "the lexicons service of modus refuses the declaration and its pins (refusal {})", v[:])
 	}
 	return ""
@@ -150,25 +150,25 @@ lex_declarations_evaluate :: proc(t: ^testing.T) {
 	if !harness.expect_msg(t, ok, "allocate arena for lex_declarations_evaluate") do return
 	defer harness.free_arena(backing)
 
-	catalog := lex_catalog(&arena)
-	root := harness.repository_folder(&arena)
-	packages := [10]string{"modus_sdk", "stb_dxt", "stb_image", "stb_image_write", "stb_truetype", "stb_vorbis", "miniaudio", "sqlite", "lua", "zstd"}
-	root_outputs := [11]string{"default", "modus_sdk", "stb_dxt", "stb_image", "stb_image_write", "stb_truetype", "stb_vorbis", "miniaudio", "sqlite", "lua", "zstd"}
+	catalog      := lex_catalog(&arena)
+	root         := harness.repository_folder(&arena)
+	packages     := [10]string {"modus_sdk", "stb_dxt", "stb_image", "stb_image_write", "stb_truetype", "stb_vorbis", "miniaudio", "sqlite", "lua", "zstd"}
+	root_outputs := [11]string {"default", "modus_sdk", "stb_dxt", "stb_image", "stb_image_write", "stb_truetype", "stb_vorbis", "miniaudio", "sqlite", "lua", "zstd"}
 
 	check_folder :: proc(t: ^testing.T, arena: ^memory.Arena, folder, name, catalog: string, outputs: []string) {
-		proj_bytes, proj_ok := os.read_entire_file(arena, harness.concat(arena, []string{folder, "/project.lex"}))
-		pins_bytes, pins_ok := os.read_entire_file(arena, harness.concat(arena, []string{folder, "/pins.lex"}))
-		if !harness.expect_msg(t, proj_ok && pins_ok, harness.concat(arena, []string{folder, ": cannot read project.lex or pins.lex"})) {
+		proj_bytes, proj_ok := os.read_entire_file(arena, harness.concat(arena, []string {folder, "/project.lex"}))
+		pins_bytes, pins_ok := os.read_entire_file(arena, harness.concat(arena, []string {folder, "/pins.lex"}))
+		if !harness.expect_msg(t, proj_ok && pins_ok, harness.concat(arena, []string { folder, ": cannot read project.lex or pins.lex" })) {
 			return
 		}
 		problem := lex_project_problem(arena, string(proj_bytes), string(pins_bytes), name, catalog, outputs)
-		_ = harness.expect_msg(t, len(problem) == 0, harness.concat(arena, []string{folder, ": ", problem}))
+		_        = harness.expect_msg(t, len(problem) == 0, harness.concat(arena, []string {folder, ": ", problem}))
 	}
 
 	check_folder(t, &arena, root, "lexpkgs", catalog, root_outputs[:])
-	default_out := [1]string{"default"}
+	default_out := [1]string {"default"}
 	for name in packages {
-		pkg_folder := harness.concat(&arena, []string{root, "/pkgs/", name})
+		pkg_folder := harness.concat(&arena, []string {root, "/pkgs/", name})
 		check_folder(t, &arena, pkg_folder, name, catalog, default_out[:])
 	}
 }
@@ -180,7 +180,7 @@ lex_declarations_refuse_wrong_files :: proc(t: ^testing.T) {
 
 	catalog := lex_catalog(&arena)
 	good :: "let base = { source = here(), target = \"demo\" } in lexicon { about = \"Builds a demo package.\", license = \"MIT\", source = here(), outputs = { default = described(recipe(modus.catalog.modules.host, base), { about = \"Builds the demo module.\" }) }, development = { modules = [modus.catalog.modules.host], stores = [store(\"demo\", .Read)] } }"
-	default_out := [1]string{"default"}
+	default_out  := [1]string {"default"}
 	good_problem := lex_project_problem(&arena, good, "{}", "demo", catalog, default_out[:])
 	_ = harness.expect_msg(t, len(good_problem) == 0, good_problem)
 
@@ -189,7 +189,7 @@ lex_declarations_refuse_wrong_files :: proc(t: ^testing.T) {
 		project: string,
 		pins:    string,
 	}
-	cases := [7]Case{
+	cases := [7]Case {
 		{"missing compiler binding", "lexicon { about = \"Demo.\", license = \"MIT\", source = here(), outputs = { default = described(recipe(modus.catalog.modules.c_builder, { compiler = compiler, sources = modus.catalog.modules.host }), { about = \"Demo.\" }) } }", "{}"},
 		{"with adds a field", "let base = { source = here() } in lexicon { about = \"Demo.\", license = \"MIT\", source = here(), outputs = { default = described(recipe(modus.catalog.modules.host, base with { target = \"demo\" }), { about = \"Demo.\" }) } }", "{}"},
 		{"a store right in lower case", "lexicon { about = \"Demo.\", license = \"MIT\", source = here(), outputs = { default = described(recipe(modus.catalog.modules.host, { source = here() }), { about = \"Demo.\" }) }, development = { modules = [modus.catalog.modules.host], stores = [store(\"demo\", .read)] } }", "{}"},
@@ -200,17 +200,17 @@ lex_declarations_refuse_wrong_files :: proc(t: ^testing.T) {
 	}
 	for item in cases {
 		problem := lex_project_problem(&arena, item.project, item.pins, "demo", catalog, default_out[:])
-		_ = harness.expect_msg(t, len(problem) > 0, harness.concat(&arena, []string{item.why, " must be refused"}))
+		_        = harness.expect_msg(t, len(problem) > 0, harness.concat(&arena, []string {item.why, " must be refused"}))
 	}
 
 	// The catalog mixes a packaged SDK with C recipes that capture the compiler.
 	mixed :: "let builder = modus.catalog.modules.host, package = (library) => recipe(builder, { library = module(library) }), " +
-	         "source_builder = modus.catalog.modules.c_builder, compiler = modus.catalog.modules.c_compiler, " +
-	         "compile = (sources) => recipe(source_builder, { compiler = compiler, sources = module(sources) }), " +
-	         "in lexicon { about = \"Demo.\", license = \"MIT\", source = here(), outputs = { " +
-	         "default = described(package(blake3:1111111111111111111111111111111111111111111111111111111111111111), { about = \"SDK.\" }), " +
-	         "lua = described(compile(blake3:2222222222222222222222222222222222222222222222222222222222222222), { about = \"Lua.\" }) } }"
-	mixed_problem := lex_project_problem(&arena, mixed, "{}", "demo", catalog, []string{"default", "lua"})
+	"source_builder = modus.catalog.modules.c_builder, compiler = modus.catalog.modules.c_compiler, " +
+	"compile = (sources) => recipe(source_builder, { compiler = compiler, sources = module(sources) }), " +
+	"in lexicon { about = \"Demo.\", license = \"MIT\", source = here(), outputs = { " +
+	"default = described(package(blake3:1111111111111111111111111111111111111111111111111111111111111111), { about = \"SDK.\" }), " +
+	"lua = described(compile(blake3:2222222222222222222222222222222222222222222222222222222222222222), { about = \"Lua.\" }) } }"
+	mixed_problem := lex_project_problem(&arena, mixed, "{}", "demo", catalog, []string {"default", "lua"})
 	_ = harness.expect_msg(t, len(mixed_problem) == 0, mixed_problem)
 }
 

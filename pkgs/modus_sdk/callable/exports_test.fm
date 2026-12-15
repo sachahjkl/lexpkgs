@@ -12,19 +12,19 @@ run_export_tests :: proc() -> int {
 	testing.expect(&t, outcome == .Argument_Refused && error.kind == i64(errors.Kind.Bad_Flags))
 	outcome, _ = capability_require_export(1, 3, &error)
 	testing.expect(&t, outcome == .Grant_Or_Right_Missing && error.kind == i64(errors.Kind.No_Grant))
-	name := ".."
+	name      := ".."
 	outcome, _ = program_tree_entry_validate_export(&name, &error)
 	testing.expect(&t, outcome == .Argument_Refused && error.kind == i64(errors.Kind.Bad_Value))
 
-	buffer := [8]u8{1, 2, 3, 4, 5, 6, 7, 8}
-	before := buffer
-	text := buffer[:]
+	buffer    := [8]u8 {1, 2, 3, 4, 5, 6, 7, 8}
+	before    := buffer
+	text      := buffer[:]
 	outcome, _ = program_tree_section_prefix_export(Program_Tree_Section(255), &text, &error)
 	testing.expect(&t, outcome == .Argument_Refused && error.argument == 1)
-	short := buffer[:1]
+	short     := buffer[:1]
 	outcome, _ = program_tree_section_prefix_export(.Helper_Module, &short, &error)
 	testing.expect(&t, outcome == .Argument_Refused && error.limit == 8)
-	bytes := system.Bytes_To_Change{bytes = raw_data(text), count = len(buffer), capacity = len(buffer)}
+	bytes     := system.Bytes_To_Change {bytes = raw_data(text), count = len(buffer), capacity = len(buffer)}
 	outcome, _ = linear_arena_allocate_export(&bytes, 1, 5, 4, &error)
 	testing.expect(&t, outcome == .Argument_Refused && error.argument == 3)
 	outcome, _ = linear_arena_allocate_export(&bytes, 0, 1, 3, &error)
@@ -32,12 +32,12 @@ run_export_tests :: proc() -> int {
 	testing.expect(&t, buffer == before)
 
 	outcome, end := linear_arena_allocate_export(&bytes, 1, 4, 4, &error)
-	testing.expect(&t, outcome == .Succeeded && end == 8 && buffer == [8]u8{1, 2, 3, 4, 0, 0, 0, 0})
+	testing.expect(&t, outcome == .Succeeded && end == 8 && buffer == [8]u8 {1, 2, 3, 4, 0, 0, 0, 0})
 	outcome, count := program_tree_section_prefix_export(.Helper_Module, &text, &error)
 	testing.expect(&t, outcome == .Succeeded && count == 8 && string(text) == "modules/")
 	outcome, _ = capability_require_export(3, 1, &error)
 	testing.expect(&t, outcome == .Succeeded)
-	name = "icon"
+	name       = "icon"
 	outcome, _ = program_tree_entry_validate_export(&name, &error)
 	testing.expect(&t, outcome == .Succeeded && program_tree_entry_section() == .Entry_Module)
 	return t.failed

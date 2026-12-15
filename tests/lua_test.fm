@@ -14,7 +14,7 @@ import module "modus:contract/module"
 
 // The status of a run (enum Run_Status of lua.manifest).
 Lua_Run_Status :: enum u8 {
-	Ok            = 0,
+	Ok = 0,
 	Syntax_Error  = 1,
 	Runtime_Error = 2,
 	Memory_Error  = 3,
@@ -22,11 +22,11 @@ Lua_Run_Status :: enum u8 {
 }
 
 Lua_Run_Summary :: struct {
-	status:                 Lua_Run_Status,
-	output_cut:             u8,
-	diagnostic_cut:         u8,
-	reserved:               [5]u8,
-	output_bytes:           u64,
+	status:         Lua_Run_Status,
+	output_cut:     u8,
+	diagnostic_cut: u8,
+	reserved:       [5]u8,
+	output_bytes:   u64,
 	diagnostic_bytes:       u64,
 	heap_bytes_after_close: u64,
 }
@@ -69,22 +69,22 @@ lua_run_script :: proc(
 	output_bytes := LUA_TEST_OUTPUT_BYTES,
 	diagnostic_bytes := LUA_TEST_DIAGNOSTIC_BYTES,
 ) -> (result: Lua_Result) {
-	output, _ := memory.arena_allocate_bytes(mem_arena, output_bytes, 8)
+	output, _     := memory.arena_allocate_bytes(mem_arena, output_bytes, 8)
 	diagnostic, _ := memory.arena_allocate_bytes(mem_arena, diagnostic_bytes, 8)
 	summary: [1]Lua_Run_Summary
-	text := harness.text_of(script)
+	text         := harness.text_of(script)
 	output_place := harness.place_append(output)
 	diagnostic_place := harness.place_append(diagnostic)
-	arena_place := harness.place_read(lua_arena)
-	summary_place := harness.place_of_records(summary[:])
-	result.answer = lua_call_run(run, &text, &output_place, &diagnostic_place, &arena_place, &summary_place, &result.error)
+	arena_place      := harness.place_read(lua_arena)
+	summary_place    := harness.place_of_records(summary[:])
+	result.answer     = lua_call_run(run, &text, &output_place, &diagnostic_place, &arena_place, &summary_place, &result.error)
 	if result.answer.outcome == .Succeeded {
 		result.summary = summary[0]
-		out_len := int(output_place.count)
+		out_len       := int(output_place.count)
 		if out_len > len(output) do out_len = len(output)
 		diag_len := int(diagnostic_place.count)
 		if diag_len > len(diagnostic) do diag_len = len(diagnostic)
-		result.output = string(output[:out_len])
+		result.output     = string(output[:out_len])
 		result.diagnostic = string(diagnostic[:diag_len])
 	}
 	return
@@ -107,39 +107,39 @@ lua_refuses_bad_arguments :: proc(t: ^testing.T) {
 	if !harness.expect_msg(t, l_ok, "allocate lua arena") do return
 	defer _ = os.memory_free(lua_arena)
 
-	run := harness.export_of(loaded, "lua_run")
+	run       := harness.export_of(loaded, "lua_run")
 	operation := harness.export_number(loaded, "lua_run")
 
 	// An empty script, and a script with no address.
 	result := lua_run_script(&work_arena, run, "", lua_arena)
-	_ = harness.expect_refusal(t, result.answer, result.error, .Argument_Refused, .Empty, 1, operation)
+	_       = harness.expect_refusal(t, result.answer, result.error, .Argument_Refused, .Empty, 1, operation)
 
-	output, _ := memory.arena_allocate_bytes(&work_arena, 64, 8)
+	output, _     := memory.arena_allocate_bytes(&work_arena, 64, 8)
 	diagnostic, _ := memory.arena_allocate_bytes(&work_arena, 64, 8)
 	summary: [1]Lua_Run_Summary
 	error: errors.Error_Record
-	no_text := harness.Text{address = nil, count = 8}
+	no_text      := harness.Text {address = nil, count = 8}
 	output_place := harness.place_append(output)
 	diagnostic_place := harness.place_append(diagnostic)
-	arena_place := harness.place_read(lua_arena)
-	summary_place := harness.place_of_records(summary[:])
+	arena_place      := harness.place_read(lua_arena)
+	summary_place    := harness.place_of_records(summary[:])
 	answer := lua_call_run(run, &no_text, &output_place, &diagnostic_place, &arena_place, &summary_place, &error)
-	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Address, 1, operation)
+	_       = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Address, 1, operation)
 
 	// A place with no address and a capacity names no memory.
-	text := harness.text_of("print(1)")
-	no_memory := module.Table_Place{address = 0, count = 0, capacity = 16}
-	answer = lua_call_run(run, &text, &no_memory, &diagnostic_place, &arena_place, &summary_place, &error)
-	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Address, 2, operation)
+	text      := harness.text_of("print(1)")
+	no_memory := module.Table_Place {address = 0, count = 0, capacity = 16}
+	answer     = lua_call_run(run, &text, &no_memory, &diagnostic_place, &arena_place, &summary_place, &error)
+	_      = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Address, 2, operation)
 	answer = lua_call_run(run, &text, &output_place, &no_memory, &arena_place, &summary_place, &error)
-	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Address, 3, operation)
+	_      = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Address, 3, operation)
 	answer = lua_call_run(run, &text, &output_place, &diagnostic_place, &arena_place, &no_memory, &error)
-	_ = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Address, 5, operation)
-	_ = harness.expect_val(t, output_place.count, u64(0))
+	_      = harness.expect_refusal(t, answer, error, .Argument_Refused, .Bad_Address, 5, operation)
+	_      = harness.expect_val(t, output_place.count, u64(0))
 
 	// An arena of no byte, an arena too small for a state, and an arena that
 	// holds a state but not its libraries.
-	small_sizes := [3]int{0, 512, 4096}
+	small_sizes := [3]int {0, 512, 4096}
 	for arena_bytes in small_sizes {
 		result = lua_run_script(&work_arena, run, "print(1)", lua_arena[:arena_bytes])
 		if harness.expect_refusal(t, result.answer, result.error, .Budget_Or_Capacity_Exhausted, .Full, 4, operation) {
@@ -167,7 +167,7 @@ lua_runs_scripts_with_its_libraries :: proc(t: ^testing.T) {
 		code:     string,
 		expected: string,
 	}
-	scripts := [10]Script_Case{
+	scripts := [10]Script_Case {
 		{"print(1 + 2, 7 // 2, 7 % 3, -7 // 2, 2^10, 10 / 4, 3 == 3.0, math.maxinteger + 1 == math.mininteger, 1e15, 2^53, 0x10, 1/0, -1/0)", "3\t3\t1\t-4\t1024.0\t2.5\ttrue\ttrue\t1e+15\t9.007199254741e+15\t16\tinf\t-inf\n"},
 		{"local function counter() local n = 0 return function() n = n + 1 return n end end local a, b = counter(), counter() a() a() print(a(), b())", "3\t1\n"},
 		{"local t = {5, 3, 9, 1, 7} table.sort(t) print(table.concat(t, ',')) table.sort(t, function(x, y) return x > y end) print(table.concat(t, ',')) local m = {} for i = 1, 1000 do m['k' .. i] = i end local s = 0 for _, v in pairs(m) do s = s + v end print(#t, s, select('#', table.unpack({1, 2, nil, 4}, 1, 4)), table.remove(t), next({}))", "1,3,5,7,9\n9,7,5,3,1\n5\t500500\t4\t1\tnil\n"},
@@ -201,15 +201,15 @@ lua_runs_scripts_with_its_libraries :: proc(t: ^testing.T) {
 
 	// The libraries that reach the host are not there.
 	result := lua_run_script(&work_arena, run, "print(io, os, package, require, dofile ~= nil, loadfile ~= nil)", lua_arena)
-	_ = harness.expect_val(t, result.output, "nil\tnil\tnil\tnil\ttrue\ttrue\n")
+	_       = harness.expect_val(t, result.output, "nil\tnil\tnil\tnil\ttrue\ttrue\n")
 	// A binary chunk is refused: the mode of the load is text.
 	result = lua_run_script(&work_arena, run, "print(load(string.dump(function() end)))", lua_arena)
-	_ = harness.expect_msg(t, strings.has_prefix(result.output, "nil\tattempt to load a binary chunk"), "load refuses binary chunk")
+	_      = harness.expect_msg(t, strings.has_prefix(result.output, "nil\tattempt to load a binary chunk"), "load refuses binary chunk")
 	result = lua_run_script(&work_arena, run, "print(load('return 1 + 1')(), load('x =', 'chunk'))", lua_arena)
-	_ = harness.expect_val(t, result.output, "2\tnil\t[string \"chunk\"]:1: unexpected symbol near <eof>\n")
+	_      = harness.expect_val(t, result.output, "2\tnil\t[string \"chunk\"]:1: unexpected symbol near <eof>\n")
 	result = lua_run_script(&work_arena, run, "\x1bLua", lua_arena)
-	_ = harness.expect_val(t, result.summary.status, Lua_Run_Status.Syntax_Error)
-	_ = harness.expect_msg(t, strings.contains(result.diagnostic, "binary chunk"), "the run refuses a binary chunk")
+	_      = harness.expect_val(t, result.summary.status, Lua_Run_Status.Syntax_Error)
+	_      = harness.expect_msg(t, strings.contains(result.diagnostic, "binary chunk"), "the run refuses a binary chunk")
 }
 
 lua_gives_the_status_of_a_failed_script :: proc(t: ^testing.T) {
@@ -228,33 +228,33 @@ lua_gives_the_status_of_a_failed_script :: proc(t: ^testing.T) {
 	run := harness.export_of(loaded, "lua_run")
 
 	result := lua_run_script(&work_arena, run, "print('a' ..)", lua_arena)
-	_ = harness.expect_val(t, result.answer.outcome, call_outcome.Call_Outcome.Succeeded)
-	_ = harness.expect_val(t, result.summary.status, Lua_Run_Status.Syntax_Error)
-	_ = harness.expect_val(t, result.diagnostic, "script:1: unexpected symbol near ')'")
-	_ = harness.expect_val(t, result.output, "")
-	_ = harness.expect_val(t, result.summary.diagnostic_bytes, u64(len(result.diagnostic)))
-	_ = harness.expect_val(t, result.summary.heap_bytes_after_close, u64(0))
+	_       = harness.expect_val(t, result.answer.outcome, call_outcome.Call_Outcome.Succeeded)
+	_       = harness.expect_val(t, result.summary.status, Lua_Run_Status.Syntax_Error)
+	_       = harness.expect_val(t, result.diagnostic, "script:1: unexpected symbol near ')'")
+	_       = harness.expect_val(t, result.output, "")
+	_       = harness.expect_val(t, result.summary.diagnostic_bytes, u64(len(result.diagnostic)))
+	_       = harness.expect_val(t, result.summary.heap_bytes_after_close, u64(0))
 
 	result = lua_run_script(&work_arena, run, "print('before') error('stopped here')", lua_arena)
-	_ = harness.expect_val(t, result.summary.status, Lua_Run_Status.Runtime_Error)
-	_ = harness.expect_val(t, result.output, "before\n")
-	_ = harness.expect_val(t, result.diagnostic, "script:1: stopped here")
-	_ = harness.expect_val(t, result.summary.heap_bytes_after_close, u64(0))
+	_      = harness.expect_val(t, result.summary.status, Lua_Run_Status.Runtime_Error)
+	_      = harness.expect_val(t, result.output, "before\n")
+	_      = harness.expect_val(t, result.diagnostic, "script:1: stopped here")
+	_      = harness.expect_val(t, result.summary.heap_bytes_after_close, u64(0))
 
 	result = lua_run_script(&work_arena, run, "error({})", lua_arena)
-	_ = harness.expect_val(t, result.summary.status, Lua_Run_Status.Runtime_Error)
-	_ = harness.expect_val(t, result.diagnostic, "(an error object that is not a string)")
+	_      = harness.expect_val(t, result.summary.status, Lua_Run_Status.Runtime_Error)
+	_      = harness.expect_val(t, result.diagnostic, "(an error object that is not a string)")
 
 	// A memory error during the run: the heap is empty after lua_close.
 	result = lua_run_script(&work_arena, run, "local t = {} for i = 1, 1e9 do t[i] = ('x'):rep(100) .. i end", lua_arena[:1 << 20])
-	_ = harness.expect_val(t, result.answer.outcome, call_outcome.Call_Outcome.Succeeded)
-	_ = harness.expect_val(t, result.summary.status, Lua_Run_Status.Memory_Error)
-	_ = harness.expect_val(t, result.diagnostic, "not enough memory")
-	_ = harness.expect_val(t, result.summary.heap_bytes_after_close, u64(0))
+	_      = harness.expect_val(t, result.answer.outcome, call_outcome.Call_Outcome.Succeeded)
+	_      = harness.expect_val(t, result.summary.status, Lua_Run_Status.Memory_Error)
+	_      = harness.expect_val(t, result.diagnostic, "not enough memory")
+	_      = harness.expect_val(t, result.summary.heap_bytes_after_close, u64(0))
 
 	result = lua_run_script(&work_arena, run, "print(xpcall(error, function() error('again') end))", lua_arena)
-	_ = harness.expect_val(t, result.summary.status, Lua_Run_Status.Ok)
-	_ = harness.expect_msg(t, strings.has_prefix(result.output, "false\t"), "xpcall gives false when its handler fails")
+	_      = harness.expect_val(t, result.summary.status, Lua_Run_Status.Ok)
+	_      = harness.expect_msg(t, strings.has_prefix(result.output, "false\t"), "xpcall gives false when its handler fails")
 }
 
 lua_cuts_an_output_too_small :: proc(t: ^testing.T) {
@@ -272,52 +272,52 @@ lua_cuts_an_output_too_small :: proc(t: ^testing.T) {
 
 	run := harness.export_of(loaded, "lua_run")
 
-	output, _ := memory.arena_allocate_bytes(&work_arena, 8, 8)
+	output, _     := memory.arena_allocate_bytes(&work_arena, 8, 8)
 	diagnostic, _ := memory.arena_allocate_bytes(&work_arena, 64, 8)
 	summary: [1]Lua_Run_Summary
 	error: errors.Error_Record
-	text := harness.text_of("print('0123456789')")
+	text         := harness.text_of("print('0123456789')")
 	output_place := harness.place_append(output)
 	diagnostic_place := harness.place_append(diagnostic)
-	arena_place := harness.place_read(lua_arena)
-	summary_place := harness.place_of_records(summary[:])
+	arena_place      := harness.place_read(lua_arena)
+	summary_place    := harness.place_of_records(summary[:])
 	answer := lua_call_run(run, &text, &output_place, &diagnostic_place, &arena_place, &summary_place, &error)
-	_ = harness.expect_val(t, answer.outcome, call_outcome.Call_Outcome.Succeeded)
-	_ = harness.expect_val(t, answer.value, i64(11))
-	_ = harness.expect_val(t, output_place.count, u64(11))
-	_ = harness.expect_val(t, string(output), "01234567")
-	_ = harness.expect_val(t, summary_place.count, u64(1))
-	_ = harness.expect_val(t, summary[0].status, Lua_Run_Status.Ok)
-	_ = harness.expect_val(t, summary[0].output_bytes, u64(11))
-	_ = harness.expect_val(t, summary[0].output_cut, u8(1))
-	_ = harness.expect_val(t, summary[0].diagnostic_cut, u8(0))
+	_       = harness.expect_val(t, answer.outcome, call_outcome.Call_Outcome.Succeeded)
+	_       = harness.expect_val(t, answer.value, i64(11))
+	_       = harness.expect_val(t, output_place.count, u64(11))
+	_       = harness.expect_val(t, string(output), "01234567")
+	_       = harness.expect_val(t, summary_place.count, u64(1))
+	_       = harness.expect_val(t, summary[0].status, Lua_Run_Status.Ok)
+	_       = harness.expect_val(t, summary[0].output_bytes, u64(11))
+	_       = harness.expect_val(t, summary[0].output_cut, u8(1))
+	_       = harness.expect_val(t, summary[0].diagnostic_cut, u8(0))
 
 	// An output with no room: the run writes nothing and counts the output.
 	result := lua_run_script(&work_arena, run, "print('x')", lua_arena, 0)
-	_ = harness.expect_val(t, result.answer.value, i64(2))
-	_ = harness.expect_val(t, result.summary.output_cut, u8(1))
+	_       = harness.expect_val(t, result.answer.value, i64(2))
+	_       = harness.expect_val(t, result.summary.output_cut, u8(1))
 
 	// A diagnostic too small keeps the start of the message.
 	result = lua_run_script(&work_arena, run, "error('a long message of the script', 0)", lua_arena, LUA_TEST_OUTPUT_BYTES, 6)
-	_ = harness.expect_val(t, result.summary.status, Lua_Run_Status.Runtime_Error)
-	_ = harness.expect_val(t, result.diagnostic, "a long")
-	_ = harness.expect_val(t, result.summary.diagnostic_bytes, u64(len("a long message of the script")))
-	_ = harness.expect_val(t, result.summary.diagnostic_cut, u8(1))
-	_ = harness.expect_val(t, result.summary.output_cut, u8(0))
+	_      = harness.expect_val(t, result.summary.status, Lua_Run_Status.Runtime_Error)
+	_      = harness.expect_val(t, result.diagnostic, "a long")
+	_      = harness.expect_val(t, result.summary.diagnostic_bytes, u64(len("a long message of the script")))
+	_      = harness.expect_val(t, result.summary.diagnostic_cut, u8(1))
+	_      = harness.expect_val(t, result.summary.output_cut, u8(0))
 
 	// A summary with no room: the run counts its row and writes none.
-	output_place = harness.place_append(output)
+	output_place   = harness.place_append(output)
 	empty_summary := harness.place_of_records(summary[:0])
-	answer = lua_call_run(run, &text, &output_place, &diagnostic_place, &arena_place, &empty_summary, &error)
+	answer         = lua_call_run(run, &text, &output_place, &diagnostic_place, &arena_place, &empty_summary, &error)
 	_ = harness.expect_val(t, answer.outcome, call_outcome.Call_Outcome.Succeeded)
 	_ = harness.expect_val(t, empty_summary.count, u64(1))
 
-	first := lua_run_script(&work_arena, run, "print('first')", lua_arena)
+	first  := lua_run_script(&work_arena, run, "print('first')", lua_arena)
 	second := lua_run_script(&work_arena, run, "print('second')", lua_arena)
-	_ = harness.expect_val(t, first.output, "first\n")
-	_ = harness.expect_val(t, second.output, "second\n")
+	_       = harness.expect_val(t, first.output, "first\n")
+	_       = harness.expect_val(t, second.output, "second\n")
 
-	v := [2]format.Value{format.value(len(output)), format.value(summary[0].output_bytes)}
+	v := [2]format.Value {format.value(len(output)), format.value(summary[0].output_bytes)}
 	harness.print_line(harness.fmt_text(&work_arena, "lua: the cut output keeps {} of {} bytes", v[:]))
 }
 

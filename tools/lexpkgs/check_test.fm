@@ -17,14 +17,14 @@ import "formula:testing"
 string_replace_once :: proc(arena: ^memory.Arena, text: string, from: string, to: string) -> string {
 	idx := strings.index_string(text, from)
 	if idx < 0 do return text
-	return chk.concat_strings(arena, []string{text[:idx], to, text[idx + len(from):]})
+	return chk.concat_strings(arena, []string {text[:idx], to, text[idx + len(from):]})
 }
 
 @(private = "file")
 string_repeat_byte :: proc(arena: ^memory.Arena, ch: u8, count: int) -> string {
 	b := strings.builder_make(arena)
-	_ = strings.builder_reserve(&b, count)
-	for _ in 0 ..< count {
+	_  = strings.builder_reserve(&b, count)
+	for _ in 0..<count {
 		_ = strings.builder_append_byte(&b, ch)
 	}
 	return strings.builder_to_string(&b)
@@ -47,90 +47,90 @@ test_command_parse :: proc(t: ^testing.T, arena: ^memory.Arena) {
 	_, err := chk.command_parse(arena, nil)
 	testing.expect(t, len(err) > 0, "empty args must be refused")
 
-	a_unknown := [1]string{"unknown"}
-	_, err = chk.command_parse(arena, a_unknown[:])
+	a_unknown := [1]string {"unknown"}
+	_, err     = chk.command_parse(arena, a_unknown[:])
 	testing.expect(t, len(err) > 0, "unknown command must be refused")
 
-	native := [3]string{"native-inputs", "", "extra"}
-	_, err = chk.command_parse(arena, native[:1])
+	native := [3]string {"native-inputs", "", "extra"}
+	_, err  = chk.command_parse(arena, native[:1])
 	testing.expect(t, len(err) > 0, "native inputs require a directory")
 	_, err = chk.command_parse(arena, native[:2])
 	testing.expect(t, len(err) > 0, "reject an empty directory name")
 	native[1] = "--help"
-	_, err = chk.command_parse(arena, native[:2])
+	_, err    = chk.command_parse(arena, native[:2])
 	testing.expect(t, len(err) > 0, "reject an option as a directory")
 	native[1] = "native headers"
-	_, err = chk.command_parse(arena, native[:])
+	_, err    = chk.command_parse(arena, native[:])
 	testing.expect(t, len(err) > 0, "reject an extra directory")
-	_, err = chk.command_parse(arena, []string{"test", "--native-inputs", "out"})
+	_, err = chk.command_parse(arena, []string {"test", "--native-inputs", "out"})
 	testing.expect(t, len(err) > 0, "test filters cannot write native inputs")
 	inputs, input_problem := chk.command_parse(arena, native[:2])
 	testing.expect(t, input_problem == "" && inputs.kind == .Native_Inputs && inputs.output_directory == native[1], "keep the output directory")
 
-	a_search := [3]string{"search", "SQL", "database"}
-	_, err = chk.command_parse(arena, a_search[:1])
+	a_search := [3]string {"search", "SQL", "database"}
+	_, err    = chk.command_parse(arena, a_search[:1])
 	testing.expect(t, len(err) > 0, "search requires a word")
 	query, problem := chk.command_parse(arena, a_search[:])
 	testing.expect(t, len(problem) == 0 && query.kind == chk.Command_Kind.Search && len(query.search_words) == 2, "search keeps both words")
 	a_search[2] = "--help"
-	_, err = chk.command_parse(arena, a_search[:])
+	_, err      = chk.command_parse(arena, a_search[:])
 	testing.expect(t, len(err) > 0, "search cannot pass tool options")
 
-	a_list_extra := [2]string{"list", "extra"}
-	_, err = chk.command_parse(arena, a_list_extra[:])
+	a_list_extra := [2]string {"list", "extra"}
+	_, err        = chk.command_parse(arena, a_list_extra[:])
 	testing.expect(t, len(err) > 0, "list with extra argument must be refused")
 
-	a_check_extra := [2]string{"check", "extra"}
-	_, err = chk.command_parse(arena, a_check_extra[:])
+	a_check_extra := [2]string {"check", "extra"}
+	_, err         = chk.command_parse(arena, a_check_extra[:])
 	testing.expect(t, len(err) > 0, "check with extra argument must be refused")
 
-	a_cache_missing := [2]string{"publish", "--cache"}
+	a_cache_missing := [2]string {"publish", "--cache"}
 	_, err = chk.command_parse(arena, a_cache_missing[:])
 	testing.expect(t, len(err) > 0, "publish --cache without value must be refused")
 
-	a_bogus := [2]string{"publish", "--bogus"}
-	_, err = chk.command_parse(arena, a_bogus[:])
+	a_bogus := [2]string {"publish", "--bogus"}
+	_, err   = chk.command_parse(arena, a_bogus[:])
 	testing.expect(t, len(err) > 0, "publish with unknown flag must be refused")
 
-	a_two_pkgs := [3]string{"publish", "sqlite", "lua"}
-	_, err = chk.command_parse(arena, a_two_pkgs[:])
+	a_two_pkgs := [3]string {"publish", "sqlite", "lua"}
+	_, err      = chk.command_parse(arena, a_two_pkgs[:])
 	testing.expect(t, len(err) > 0, "publish with two packages must be refused")
 
 	// Valid commands.
-	a_list := [1]string{"list"}
+	a_list       := [1]string {"list"}
 	opts, ok_err := chk.command_parse(arena, a_list[:])
 	testing.expect_value(t, ok_err, "")
 	testing.expect_value(t, opts.kind, chk.Command_Kind.List)
 
-	a_check := [1]string{"check"}
+	a_check     := [1]string {"check"}
 	opts, ok_err = chk.command_parse(arena, a_check[:])
 	testing.expect_value(t, ok_err, "")
 	testing.expect_value(t, opts.kind, chk.Command_Kind.Check)
 
-	a_test := [1]string{"test"}
+	a_test      := [1]string {"test"}
 	opts, ok_err = chk.command_parse(arena, a_test[:])
 	testing.expect_value(t, ok_err, "")
 	testing.expect_value(t, opts.kind, chk.Command_Kind.Test)
 
-	a_pub := [8]string{"publish", "sqlite", "--cache", "127.0.0.1:5010", "--system", "../kernel", "--signer-key", "/key"}
+	a_pub      := [8]string {"publish", "sqlite", "--cache", "127.0.0.1:5010", "--system", "../kernel", "--signer-key", "/key"}
 	_, missing := chk.command_parse(arena, a_pub[:6])
 	testing.expect(t, len(missing) > 0, "publication requires a key")
 	a_pub[7] = "relative.key"
-	_, err = chk.command_parse(arena, a_pub[:])
+	_, err   = chk.command_parse(arena, a_pub[:])
 	testing.expect(t, len(err) > 0, "refuse a relative key before building")
-	a_pub[7] = "/key"
-	a_pub[0] = "verify"
+	a_pub[7]     = "/key"
+	a_pub[0]     = "verify"
 	_, unwanted := chk.command_parse(arena, a_pub[:])
 	testing.expect(t, len(unwanted) > 0, "verification refuses a key")
 	opts, ok_err = chk.command_parse(arena, a_pub[:6])
 	testing.expect(t, ok_err == "" && opts.kind == .Verify && opts.signer_key == "", "verify with the cache and no signing key")
-	_, err = chk.command_parse(arena, []string{"build", "--system", "../kernel", "--cache", "127.0.0.1:5010"})
+	_, err = chk.command_parse(arena, []string {"build", "--system", "../kernel", "--cache", "127.0.0.1:5010"})
 	testing.expect(t, len(err) > 0, "local builds refuse a cache endpoint")
-	_, err = chk.command_parse(arena, []string{"build", "--system", "../kernel", ""})
+	_, err = chk.command_parse(arena, []string {"build", "--system", "../kernel", ""})
 	testing.expect(t, len(err) > 0, "an empty package name cannot select every package")
-	opts, ok_err = chk.command_parse(arena, []string{"build", "--system", "../kernel", "lua"})
+	opts, ok_err = chk.command_parse(arena, []string {"build", "--system", "../kernel", "lua"})
 	testing.expect(t, ok_err == "" && opts.kind == .Build && opts.package_name == chk.Package_Name("lua"), "build one source package without cache credentials")
-	a_pub[0] = "publish"
+	a_pub[0]     = "publish"
 	opts, ok_err = chk.command_parse(arena, a_pub[:])
 	testing.expect_value(t, ok_err, "")
 	testing.expect_value(t, opts.kind, chk.Command_Kind.Publish)
@@ -139,7 +139,7 @@ test_command_parse :: proc(t: ^testing.T, arena: ^memory.Arena) {
 }
 
 test_posix_include_scanner :: proc(t: ^testing.T) {
-	bad_samples := [11]string{
+	bad_samples := [11]string {
 		"#include <unistd.h>\n",
 		"  #  include <fcntl.h>\n",
 		"#include <pthread.h>\n",
@@ -157,7 +157,7 @@ test_posix_include_scanner :: proc(t: ^testing.T) {
 		testing.expect(t, banned && int(line_no) == 1 && len(header) > 0, "must refuse POSIX include")
 	}
 
-	clean := "\n// Freestanding headers only.\n#include <stddef.h>\n#include <stdint.h>\n#include \"modus_sqlite_contract.h\"\n"
+	clean        := "\n// Freestanding headers only.\n#include <stddef.h>\n#include <stdint.h>\n#include \"modus_sqlite_contract.h\"\n"
 	_, _, banned := chk.source_find_forbidden_posix_include(clean)
 	testing.expect(t, !banned, "freestanding headers must be accepted")
 }
@@ -167,15 +167,15 @@ test_formula_freestanding_import_guard :: proc(t: ^testing.T) {
 	line_no, banned := chk.formula_source_find_host_import(bad_os)
 	testing.expect(t, banned && int(line_no) == 2, "must refuse formula:os import in freestanding package")
 
-	bad_linux := "module demo\nimport \"formula:linux\"\n"
+	bad_linux      := "module demo\nimport \"formula:linux\"\n"
 	line_no, banned = chk.formula_source_find_host_import(bad_linux)
 	testing.expect(t, banned && int(line_no) == 2, "must refuse formula:linux import in freestanding package")
 
-	bad_core := "module demo\nimport \"core:os\"\n"
+	bad_core       := "module demo\nimport \"core:os\"\n"
 	line_no, banned = chk.formula_source_find_host_import(bad_core)
 	testing.expect(t, banned && int(line_no) == 2, "must refuse legacy core:os import")
 
-	host_test := "#+build !freestanding\nmodule demo\nimport \"formula:os\"\n"
+	host_test      := "#+build !freestanding\nmodule demo\nimport \"formula:os\"\n"
 	_, test_banned := chk.formula_source_find_host_import(host_test)
 	testing.expect(t, !test_banned, "host-only test file can import formula:os")
 
@@ -192,7 +192,7 @@ test_module_txt_changelog_and_roadmap :: proc(t: ^testing.T, arena: ^memory.Aren
 
 	testing.expect(t, len(chk.changelog_fragment_name_check("bad.md")) > 0, "short name must fail")
 	testing.expect(t, len(chk.changelog_fragment_name_check("20261125-223500-UPPER.md")) > 0, "uppercase subject must fail")
-	long_frag := chk.concat_strings(arena, []string{"20261125-223500-", string_repeat_byte(arena, 'a', 49), ".md"})
+	long_frag := chk.concat_strings(arena, []string {"20261125-223500-", string_repeat_byte(arena, 'a', 49), ".md"})
 	testing.expect(t, len(chk.changelog_fragment_name_check(long_frag)) > 0, "49-byte subject must fail")
 	testing.expect_value(t, chk.changelog_fragment_name_check("20261125-223500-initial-catalog.md"), "")
 
@@ -209,16 +209,16 @@ test_recipe_and_manifest_checks :: proc(t: ^testing.T, arena: ^memory.Arena) {
 	if !has_tmp || len(temp_base) == 0 {
 		temp_base = "/tmp"
 	}
-	v := [2]format.Value{format.value(chk.trim_right_slash(temp_base)), format.value(linux.process_identifier())}
+	v      := [2]format.Value {format.value(chk.trim_right_slash(temp_base)), format.value(linux.process_identifier())}
 	folder := chk.fmt_text(arena, "{}/lexpkgs_recipe_check_{}", v[:])
-	_ = os.remove_tree(folder)
+	_       = os.remove_tree(folder)
 	testing.expect(t, os.make_directory_all(folder), "create temp folder")
 	defer _ = os.remove_tree(folder)
 
-	testing.expect(t, os.write_entire_file(chk.join2(arena, folder, "demo.manifest"), transmute([]u8)string("module: demo\n")), "write manifest")
-	testing.expect(t, os.write_entire_file(chk.join2(arena, folder, "demo_entry.c"), transmute([]u8)string("")), "write adapter")
+	testing.expect(t, os.write_entire_file(chk.join2(arena, folder, "demo.manifest"), transmute([]u8) string("module: demo\n")), "write manifest")
+	testing.expect(t, os.write_entire_file(chk.join2(arena, folder, "demo_entry.c"), transmute([]u8) string("")), "write adapter")
 
-	good := "recipe: demo\nversion: 1\nlicense: MIT\nsource: https://example.org/demo.tar.gz\nsource_hash: sha256-6zPlH0mhXgI5UM14Jcp0pKK0Pbg1SCWsJPwbfuCeb6M=\nunpack: tar.gz\nroot: demo\nruntime: thin_libc\nadapter: demo_entry.c\nmanifest: demo.manifest\n"
+	good         := "recipe: demo\nversion: 1\nlicense: MIT\nsource: https://example.org/demo.tar.gz\nsource_hash: sha256-6zPlH0mhXgI5UM14Jcp0pKK0Pbg1SCWsJPwbfuCeb6M=\nunpack: tar.gz\nroot: demo\nruntime: thin_libc\nadapter: demo_entry.c\nmanifest: demo.manifest\n"
 	pin, problem := chk.recipe_check(arena, good, "demo", folder)
 	testing.expect_value(t, problem, "")
 	testing.expect_value(t, pin.source, "https://example.org/demo.tar.gz")
@@ -227,7 +227,7 @@ test_recipe_and_manifest_checks :: proc(t: ^testing.T, arena: ^memory.Arena) {
 		from: string,
 		to:   string,
 	}
-	cases := [10]Case{
+	cases := [10]Case {
 		{"recipe: demo", "recipe: other"},
 		{"source_hash: sha256-6zPlH0mhXgI5UM14Jcp0pKK0Pbg1SCWsJPwbfuCeb6M=", "source_hash: sha256-short"},
 		{"unpack: tar.gz", "unpack: rar"},
@@ -253,7 +253,7 @@ test_recipe_and_manifest_checks :: proc(t: ^testing.T, arena: ^memory.Arena) {
 }
 
 test_build_command_collections :: proc(t: ^testing.T, arena: ^memory.Arena) {
-	cmd := chk.test_build_command(arena, "/repo", "/modus", "/tmp/out")
+	cmd    := chk.test_build_command(arena, "/repo", "/modus", "/tmp/out")
 	joined := join_with_space(arena, cmd)
 	testing.expect(t, strings.has_prefix(joined, "formula "), "build command must invoke formula")
 	testing.expect(t, strings.contains(joined, "modus=/modus/src/library/modus"), "must bind modus collection")
@@ -270,8 +270,8 @@ run_all :: proc() -> int {
 	arena := memory.arena_make(slab)
 
 	t: testing.T
-	names := [1]string{"sqlite"}
-	row := "sqlite\tDatabase\tsqlite3 db\tQuery data.\n"
+	names := [1]string {"sqlite"}
+	row   := "sqlite\tDatabase\tsqlite3 db\tQuery data.\n"
 	testing.expect(&t, len(chk.search_catalog_check("", names[:])) > 0, "missing package")
 	testing.expect(&t, len(chk.search_catalog_check("sqlite\tSQL\t\tQuery", names[:])) > 0, "missing search terms")
 	testing.expect(&t, len(chk.search_catalog_check(row + row, names[:])) > 0, "duplicate package")
